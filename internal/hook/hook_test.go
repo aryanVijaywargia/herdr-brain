@@ -970,7 +970,25 @@ func probe(t *testing.T, bin, dir string) time.Duration {
 	return time.Since(start)
 }
 
-// TestTiming times Main, the hook after the process start, against a store of the
+// timedRun runs the hook as Main does and gives the time until Run returns. The process of a
+// capped hook exits, which frees its locks. Here the capped run goes on and can still hold the
+// store lock, so timedRun waits for its end before the next run.
+func timedRun(t *testing.T, args, env []string, out io.Writer) (time.Duration, error) {
+	t.Helper()
+	start := time.Now()
+	h, err := newHook(args, env, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	h.ended = func() { close(ended) }
+	err = h.Run(context.Background(), strings.NewReader(input), out)
+	took := time.Since(start)
+	<-ended
+	return took, err
+}
+
+// TestTiming times the work of Main, the hook after the process start, against a store of the
 // E3-S1 schema: the stdin read, the bindings read, one `pane get` through a fake herdr
 // process, the workspace map, the manifest check, the print and the receipt (store open and
 // insert). It logs p50 and p99 of each round; run it with -v to see them. It checks the p99
@@ -997,9 +1015,8 @@ func TestTiming(t *testing.T) {
 		emitted, capped := 0, 0
 		for i := range times {
 			var out bytes.Buffer
-			start := time.Now()
-			err := Main(args, env, strings.NewReader(input), &out)
-			times[i] = time.Since(start)
+			took, err := timedRun(t, args, env, &out)
+			times[i] = took
 			switch {
 			case errors.Is(err, errCapped):
 				capped++
