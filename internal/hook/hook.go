@@ -67,26 +67,33 @@ var errCapped = errors.New("hook cap reached")
 // its prompt, tool and stop hooks (E24-S5) and its start hook (E24-S4). The caller prints
 // nothing on the error and exits 0.
 func Main(args, environ []string, stdin io.Reader, stdout io.Writer) error {
-	start := time.Now()
-	name, event, dir, err := profileArg(args)
+	h, err := newHook(args, environ, time.Now())
 	if err != nil {
 		return err
+	}
+	return h.Run(context.Background(), stdin, stdout)
+}
+
+// newHook is the hook run that Main starts at start.
+func newHook(args, environ []string, start time.Time) (Hook, error) {
+	name, event, dir, err := profileArg(args)
+	if err != nil {
+		return Hook{}, err
 	}
 	p, err := adapter.Load(name)
 	if err != nil {
-		return err
+		return Hook{}, err
 	}
 	file, err := paths.BindingsFile()
 	if err != nil {
-		return err
+		return Hook{}, err
 	}
 	data, err := paths.DataHome()
 	if err != nil {
-		return err
+		return Hook{}, err
 	}
-	h := Hook{Profile: p, Event: event, Launch: dir, Environ: environ, Bindings: file, Retest: filepath.Join(data, retestDir),
-		Pane: resolver.HerdrPane(environ), Dispatch: brained.Start, Start: start, Now: time.Now}
-	return h.Run(context.Background(), stdin, stdout)
+	return Hook{Profile: p, Event: event, Launch: dir, Environ: environ, Bindings: file, Retest: filepath.Join(data, retestDir),
+		Pane: resolver.HerdrPane(environ), Dispatch: brained.Start, Start: start, Now: time.Now}, nil
 }
 
 // profileArg reads the profile name, the event and the launch folder ("" for none) from the
