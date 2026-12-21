@@ -200,7 +200,7 @@ func TestSibling(t *testing.T) {
 		make func(t *testing.T, herdr string) string // returns the plugin root
 		ok   bool
 	}{
-		{"new install", func(t *testing.T, herdr string) string { return newInstall(t, herdr) }, true},
+		{"new install", newInstall, true},
 		{"link to another install", func(t *testing.T, herdr string) string {
 			return linkInstall(t, herdr, "400-0", filepath.Join(newInstall(t, herdr), "bin", "brain"))
 		}, true},
