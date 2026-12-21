@@ -220,6 +220,8 @@ brain update
 `brain update` installs the newest version. It asks for each CLI with old global Brain hooks whether Brain may remove them, shows the missing hook record entries and asks once, then runs `brain doctor --fix`.
 Ask the user before you answer each question. For Codex, each new entry needs trust again (step 4).
 
+After an update, `brained` runs the binary of the new install within a few seconds. A `brained` of v0.2.0 or older cannot do this, so the first update from such a version needs one more step, once. Restart herdr. Or run `herdr plugin disable brain`, wait 5 seconds, then run `herdr plugin enable brain` and `herdr plugin action invoke brain.start`.
+
 The newest version depends on the install:
 
 - No `--ref`, or a linked checkout: the newest commit of the default branch.

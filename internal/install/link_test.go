@@ -166,12 +166,12 @@ func installRoot(herdr, n string) string {
 	return filepath.Join(herdr, "plugins", "github-installations", "brain-bbbf7a6412d6", n, "checkout")
 }
 
-// newInstall writes the brain binary of GitHub install n in the herdr folder herdr, and returns
-// its plugin root.
-func newInstall(t *testing.T, herdr, n string) string {
+// newInstall writes the brain binary of GitHub install 300-0 in the herdr folder herdr, and
+// returns its plugin root.
+func newInstall(t *testing.T, herdr string) string {
 	t.Helper()
-	writeBinary(t, filepath.Join(installRoot(herdr, n), "bin", "brain"))
-	return installRoot(herdr, n)
+	writeBinary(t, filepath.Join(installRoot(herdr, "300-0"), "bin", "brain"))
+	return installRoot(herdr, "300-0")
 }
 
 // linkInstall makes GitHub install n in the herdr folder herdr, with a bin/brain link to target.
@@ -200,9 +200,9 @@ func TestSibling(t *testing.T) {
 		make func(t *testing.T, herdr string) string // returns the plugin root
 		ok   bool
 	}{
-		{"new install", func(t *testing.T, herdr string) string { return newInstall(t, herdr, "300-0") }, true},
+		{"new install", func(t *testing.T, herdr string) string { return newInstall(t, herdr) }, true},
 		{"link to another install", func(t *testing.T, herdr string) string {
-			return linkInstall(t, herdr, "400-0", filepath.Join(newInstall(t, herdr, "300-0"), "bin", "brain"))
+			return linkInstall(t, herdr, "400-0", filepath.Join(newInstall(t, herdr), "bin", "brain"))
 		}, true},
 		{"old fixed path", func(t *testing.T, herdr string) string {
 			root := filepath.Join(herdr, "plugins", "github", "brain-bbbf7a6412d6")
@@ -229,22 +229,22 @@ func TestSibling(t *testing.T) {
 			return installRoot(herdr, "300-0")
 		}, false},
 		{"not executable", func(t *testing.T, herdr string) string {
-			root := newInstall(t, herdr, "300-0")
+			root := newInstall(t, herdr)
 			chmod(t, filepath.Join(root, "bin", "brain"), 0o644)
 			return root
 		}, false},
 		{"others can write it", func(t *testing.T, herdr string) string {
-			root := newInstall(t, herdr, "300-0")
+			root := newInstall(t, herdr)
 			chmod(t, filepath.Join(root, "bin", "brain"), 0o757)
 			return root
 		}, false},
 		{"the group can write a folder", func(t *testing.T, herdr string) string {
-			root := newInstall(t, herdr, "300-0")
+			root := newInstall(t, herdr)
 			chmod(t, filepath.Dir(root), 0o775)
 			return root
 		}, false},
 		{"others can write the plugin folder", func(t *testing.T, herdr string) string {
-			root := newInstall(t, herdr, "300-0")
+			root := newInstall(t, herdr)
 			chmod(t, filepath.Join(herdr, "plugins"), 0o777)
 			return root
 		}, false},
