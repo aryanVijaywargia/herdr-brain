@@ -220,6 +220,8 @@ brain update
 `brain update` installs the newest version. It asks for each CLI with old global Brain hooks whether Brain may remove them, shows the missing hook record entries and asks once, then runs `brain doctor --fix`.
 Ask the user before you answer each question. For Codex, each new entry needs trust again (step 4).
 
+After an update, `brained` runs the binary of the new install within a few seconds. A `brained` of v0.2.0 or older cannot do this, so the first update from such a version needs one more step, once. Restart herdr. Or run `herdr plugin disable brain`, wait 5 seconds, then run `herdr plugin enable brain` and `herdr plugin action invoke brain.start`.
+
 The newest version depends on the install:
 
 - No `--ref`, or a linked checkout: the newest commit of the default branch.
@@ -237,7 +239,7 @@ herdr plugin uninstall brain
 ```
 
 1. `brain uninstall` is a dry run. It lists what would change. Show the list to the user.
-2. `brain uninstall --apply` removes the Brain hook entries, the install record, the `~/.local/bin/brain` link and the session bindings file. It keeps the stores in `~/.local/share/brain`.
+2. `brain uninstall --apply` removes the Brain hook entries, the install record, the `~/.local/bin/brain` link and the session bindings file. It removes the link when setup made it: a link to the Brain binary of any install of this plugin, also an old or removed one. It keeps a link to a `brain` of your own. It keeps the stores in `~/.local/share/brain`.
    Add `--data` only when the user wants their stores removed too. It also removes `~/.local/share/brain`, `~/.config/herdr/plugins/config/brain` and `~/.local/state/herdr/plugins/brain`.
 3. `herdr plugin uninstall brain` removes the plugin.
 
@@ -245,5 +247,5 @@ If it fails:
 
 - `brain uninstall --apply` keeps a hook entry that the user edited, and tells them to remove it by hand.
 - If `herdr plugin uninstall brain` ran first, the hook entries point to a missing binary. Do one of these:
-  - Install the plugin again. Get the new binary path as in step 3B: herdr 0.9.5 puts each install in a new folder. Run `"$BRAIN" uninstall --apply`, which also removes the hook entries of the old binary. After the install, `brain start` points a stale `~/.local/bin/brain` link of setup to the new binary, so uninstall removes it too. If the link still points to a missing Brain binary, remove it by hand. Then uninstall the plugin.
+  - Install the plugin again. Get the new binary path as in step 3B: herdr 0.9.5 puts each install in a new folder. Run `"$BRAIN" uninstall --apply`, which also removes the hook entries of the old binary. Uninstall also removes a `~/.local/bin/brain` link of setup to an old or removed install. Then uninstall the plugin.
   - Or edit the files by hand. In `~/.claude/settings.json` and `~/.codex/hooks.json`, remove each hook group whose command contains `hook --profile claude --event` or `hook --profile codex --event`. In `~/.gemini/config/hooks.json`, remove the `brain` key. Then remove `~/.local/share/brain/install.json`, `~/.local/share/brain/bindings.json` and the `~/.local/bin/brain` link.

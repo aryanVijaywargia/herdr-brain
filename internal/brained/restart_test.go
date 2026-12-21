@@ -18,9 +18,15 @@ import (
 	"github.com/aryanVijaywargia/herdr-brain/internal/bindings"
 )
 
-// TestMain lets the test binary run as `brain brained` for TestRestartRunsNewBinary. Each
-// start writes "<pid> <inode of its binary>" to BRAINED_TEST_LOG, then runs Main.
+// TestMain lets the test binary run as `brain brained` for TestRestartRunsNewBinary and the
+// reinstall tests. Each start writes "<pid> <inode of its binary> <HERDR_PLUGIN_ROOT>" to
+// BRAINED_TEST_LOG, then runs Main with helperLog. As `brain version` it prints a brain version,
+// for the check of a new install (handoff.version).
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "version" {
+		fmt.Println("brain test")
+		os.Exit(0)
+	}
 	if log := os.Getenv("BRAINED_TEST_LOG"); log != "" {
 		os.Exit(helper(log))
 	}
@@ -33,7 +39,7 @@ func helper(log string) int {
 		err = appendStart(log, bin)
 	}
 	if err == nil {
-		err = Main(context.Background(), os.Environ(), os.Stderr, nil)
+		err = Main(context.Background(), os.Environ(), &helperLog{path: log + ".log", pause: os.Getenv("BRAINED_TEST_PAUSE")}, nil)
 	}
 	fmt.Fprintf(os.Stderr, "brained helper: %v\n", err)
 	return 1
@@ -48,7 +54,7 @@ func appendStart(log, bin string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(f, "%d %d\n", os.Getpid(), ino); err != nil {
+	if _, err := fmt.Fprintf(f, "%d %d %s\n", os.Getpid(), ino, os.Getenv("HERDR_PLUGIN_ROOT")); err != nil {
 		_ = f.Close() // the write error is the one to report
 		return err
 	}
@@ -131,18 +137,54 @@ func waitStarts(t *testing.T, log string, n int, done chan error) []string {
 func TestRestartRunsNewBinary(t *testing.T) {
 	f := newFakeHerdr(t)
 	dir := t.TempDir()
-	self, err := os.Executable()
+	bin := filepath.Join(dir, "bin", "brain")
+	log, environ := filepath.Join(dir, "starts"), helperEnv(dir, dir, f.path)
+	pid, done := startHelper(t, bin, log, environ)
+
+	first := waitStarts(t, log, 1, done)
+	waitLock(t, environ, done)
+	copyFile(t, self(t), bin) // the new binary: same content, new file
+	ino, err := inode(bin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, "bin", "brain")
+	got := waitStarts(t, log, 2, done)
+	want := fmt.Sprintf("%d %d %s", pid, ino, dir)
+	if got[0] != first[0] || got[1] != want {
+		t.Errorf("brained starts = %q, want a second start %q in the same process", got, want)
+	}
+	waitLock(t, environ, done)
+	if err := Main(context.Background(), environ, io.Discard, nil); !errors.Is(err, ErrRunning) {
+		t.Errorf("second Main after the restart = %v, want ErrRunning", err)
+	}
+}
+
+// helperEnv is the [[startup]] environment of a brained with the plugin root root, on the herdr
+// socket sock, with its home and state folder in dir.
+func helperEnv(dir, root, sock string) []string {
+	return []string{"HOME=" + filepath.Join(dir, "home"), "PATH=/usr/bin:/bin", "HERDR_SESSION=s1",
+		"HERDR_SOCKET_PATH=" + sock, "HERDR_PLUGIN_STATE_DIR=" + filepath.Join(dir, "state"), "HERDR_PLUGIN_ID=brain",
+		"HERDR_PLUGIN_ROOT=" + root}
+}
+
+// self is the path of this test binary.
+func self(t *testing.T) string {
+	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// startHelper copies this test binary to bin and runs it as `bin brained` with environ, as the
+// helper of TestMain that logs its starts to log. It returns the pid and the end of the process.
+func startHelper(t *testing.T, bin, log string, environ []string) (int, chan error) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	copyFile(t, self, bin)
-	log, state := filepath.Join(dir, "starts"), filepath.Join(dir, "state")
-	environ := []string{"HOME=" + filepath.Join(dir, "home"), "PATH=/usr/bin:/bin", "HERDR_SESSION=s1",
-		"HERDR_SOCKET_PATH=" + f.path, "HERDR_PLUGIN_STATE_DIR=" + state, "HERDR_PLUGIN_ID=brain"}
+	copyFile(t, self(t), bin)
 	cmd := exec.Command(bin, "brained")
 	cmd.Env = append(slices.Clone(environ), "BRAINED_TEST_LOG="+log)
 	stderr, err := cmd.StderrPipe()
@@ -163,23 +205,7 @@ func TestRestartRunsNewBinary(t *testing.T) {
 		<-done
 		t.Logf("brained stderr:\n%s", out.String())
 	})
-
-	first := waitStarts(t, log, 1, done)
-	waitLock(t, environ, done)
-	copyFile(t, self, bin) // the new binary: same content, new file
-	ino, err := inode(bin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := waitStarts(t, log, 2, done)
-	want := fmt.Sprintf("%d %d", cmd.Process.Pid, ino)
-	if got[0] != first[0] || got[1] != want {
-		t.Errorf("brained starts = %q, want a second start %q in the same process", got, want)
-	}
-	waitLock(t, environ, done)
-	if err := Main(context.Background(), environ, io.Discard, nil); !errors.Is(err, ErrRunning) {
-		t.Errorf("second Main after the restart = %v, want ErrRunning", err)
-	}
+	return cmd.Process.Pid, done
 }
 
 // waitLock waits until a brained holds the lock of the session of environ.
@@ -236,6 +262,22 @@ func TestRunRestartsOnMove(t *testing.T) {
 	h.check(t)
 	if err := h.end(t); !errors.Is(err, errRestart) {
 		t.Errorf("run = %v, want errRestart", err)
+	}
+}
+
+// tickUntilEnd gives the run of h ticks until it ends, and returns its error.
+func tickUntilEnd(t *testing.T, h *harness) error {
+	t.Helper()
+	deadline := time.After(wait)
+	for {
+		select {
+		case h.tick <- time.Now():
+		case err := <-h.done:
+			h.done <- err // for the cleanup
+			return err
+		case <-deadline:
+			t.Fatal("brained did not end")
+		}
 	}
 }
 
