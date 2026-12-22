@@ -33,7 +33,7 @@ const (
 	None       State = "none"       // herdr sees no pane of the kind and nothing is installed
 	Detected   State = "detected"   // herdr reports the kind in some pane
 	Configured State = "configured" // the recorded Brain entry is in the hook file
-	Verified   State = "verified"   // a conformance pass matches the current values
+	Verified   State = "verified"   // a conformance pass matches the current values, of a hook or of a launch
 	Retest     State = "retest"     // hook input of an unknown shape that the profile cannot parse
 )
 
@@ -152,8 +152,14 @@ func Check(ctx context.Context, h Panes, f Files, profiles []*adapter.Profile) (
 		// marker of an older writer has no profile, so it stays.
 		marked = marked && (m.Profile == "" || m.Profile == p.SHA256)
 		r, ok := last(results, p.Kind)
+		// A pass counts only for the path that the CLI uses now: a launch pass for a CLI with no
+		// global hook, a hook pass for the hook entry that it tested.
+		path := s.Configured && r.EntrySHA256 == e.SHA256
+		if r.Launch {
+			path = !s.Configured
+		}
 		// A newer CLI version keeps the state, so the version is not a current value.
-		current := s.Configured && ok && r.Result == Pass && r.ProfileSHA256 == p.SHA256 && r.EntrySHA256 == e.SHA256
+		current := ok && path && r.Result == Pass && r.ProfileSHA256 == p.SHA256
 		// Hook input of an unknown shape after the pass invalidates it. Only a pass on
 		// the current values that completed after the marker clears the marker.
 		if current && r.At.After(m.At) {

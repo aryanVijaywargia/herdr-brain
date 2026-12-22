@@ -218,7 +218,7 @@ func (r *Runner) checkOutput(ctx context.Context, b bindings.Binding, c Case, ws
 	return exp, nil
 }
 
-// runProbe runs probe i of case c: a hook call for an exclusion case, else a fresh CLI. The
+// runProbe runs probe i of case c: a start in the herdr state of the case for an exclusion case, else a fresh CLI. The
 // reply of a usefulness case gets its record.
 func (r *Runner) runProbe(ctx context.Context, h Herdr, shell herdr.Pane, dir string, c Case, p Probe, b bindings.Binding, markers map[string]string, exp expected, i int, opened *[]string) (rep Reply, err error) {
 	marker := markers["marker"]
@@ -539,7 +539,7 @@ func (r *Runner) probe(ctx context.Context, h Herdr, shell herdr.Pane, dir, name
 			return Reply{}, derr
 		}
 	}
-	rep.Status, rep.Why = deliveryStatus(d, ok, want)
+	rep.Status, rep.Why = deliveryStatus(d, ok, launched(p.Harness), want)
 	text, found := replyAfter(rep.Screen, p.Prompt)
 	if !found {
 		text = strings.TrimSpace(rep.Screen) // what the runner saw, for your review of the UNSURE

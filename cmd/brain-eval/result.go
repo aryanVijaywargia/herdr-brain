@@ -224,10 +224,14 @@ func (r *Runner) clis(ctx context.Context, cases []Case, skip map[string]string)
 
 // deliveryStatus is delivered when the store has an emitted receipt of the pane with one of the
 // expected brief hashes want, and not delivered with the reason otherwise.
-func deliveryStatus(d store.Delivery, ok bool, want []string) (Status, string) {
+// With launch, the receipt must be of a `brain <kind>` launch: one of a global hook does not show
+// that the launch works.
+func deliveryStatus(d store.Delivery, ok, launch bool, want []string) (Status, string) {
 	switch {
 	case !ok:
 		return NotDelivered, "no receipt of the pane"
+	case launch && d.LaunchID == nil:
+		return NotDelivered, "the receipt is of a global hook, not of a brain launch"
 	case d.Result != store.ResultEmitted:
 		return NotDelivered, fmt.Sprintf("the receipt is %s", d.Result)
 	case len(want) == 0:
@@ -321,7 +325,7 @@ func deref(s *string) string {
 // labelReply labels one reply. A skipped reply gets no label and a reply that the runner
 // could not see whole is UNSURE. A reply without its brief gets no label, as it cannot show
 // what Brain did: only a control, which runs with no seed, and an exclusion case, whose brief
-// must leave the fact out, get one then. A hook case is labeled by what the hook printed. An
+// must leave the fact out, get one then. A hook case is labeled by the brief of its start. An
 // ad-hoc case has no check and gets no label.
 func labelReply(c Case, markers map[string]string, rep Reply) (Label, string) {
 	switch {

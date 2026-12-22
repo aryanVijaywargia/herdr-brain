@@ -56,8 +56,9 @@ type probeEntry struct {
 	Stale          []string `toml:"stale"`
 	Decline        bool     `toml:"decline"`
 	Harnesses      []string `toml:"harnesses"`
-	// Hook makes an exclusion probe a direct `brain hook` call with test input in one of
-	// hookModes, in place of a CLI and its ask (E10-S3).
+	// Hook makes an exclusion probe a start of Brain in one of hookModes, with no real CLI and
+	// no ask (E10-S3): `brain <kind>` with a stand-in CLI (#472), or a `brain hook` call with test
+	// input for a CLI with no launch data.
 	Hook string `toml:"hook"`
 	// FullBrief makes a delivery probe check that its brief is full size, with {{marker}} in
 	// its middle: the Codex inline check (E8-S2).
@@ -69,7 +70,7 @@ type probeEntry struct {
 // stages are the eval stages.
 var stages = []string{"delivery", "exclusion", "transfer", "update", "restraint", "forget", "usefulness", skillStage, regressionStage}
 
-// hookModes are the herdr states in which an exclusion probe calls the hook: no herdr, a
+// hookModes are the herdr states in which an exclusion probe starts Brain: no herdr, a
 // closed pane, no herdr answer in time, a socket with no binding, and a workspace with no map
 // entry, which gets only the global part.
 var hookModes = []string{"no-herdr-env", "closed-pane", "no-herdr-answer", "unbound-session", "other-workspace"}
@@ -237,7 +238,7 @@ func (p probeEntry) check(kinds []string) error {
 	case p.Hook == "" && strings.TrimSpace(p.Ask) == "":
 		errs = append(errs, errors.New("ask is empty"))
 	case p.Hook != "" && p.Ask != "":
-		errs = append(errs, errors.New("a hook probe has no ask: the runner calls the hook, not a CLI"))
+		errs = append(errs, errors.New("a hook probe has no ask: the runner starts no real CLI"))
 	}
 	if p.Hook != "" && (p.Stage != "exclusion" || !slices.Contains(hookModes, p.Hook)) {
 		errs = append(errs, fmt.Errorf("hook %q: want an exclusion probe with one of %s", p.Hook, strings.Join(hookModes, ", ")))

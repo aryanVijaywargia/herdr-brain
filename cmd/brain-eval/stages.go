@@ -76,9 +76,11 @@ func (r *Runner) runAgentStep(ctx context.Context, h Herdr, shell herdr.Pane, di
 	return "", err
 }
 
-// hookProbe calls `brain hook` of harness p.Harness in the shell pane with test start input
-// and the herdr state of mode c.Hook, and returns what it printed as the reply. The hook
-// reads its herdr variables from the pane; the step changes only the one that the mode needs.
+// hookProbe starts Brain for harness p.Harness in the shell pane, in the herdr state of mode
+// c.Hook, and returns the brief that the CLI gets as the reply. A CLI with launch data starts
+// with `brain <kind>`, with the stand-in CLI in place of the real one (standIn); for another CLI
+// the step calls its global `brain hook` with test start input. Brain reads its herdr variables
+// from the pane; the step changes only the one that the mode needs.
 func (r *Runner) hookProbe(ctx context.Context, h Herdr, shell herdr.Pane, dir string, c Case, p Probe, b bindings.Binding, marker string, i int, opened *[]string) (Reply, error) {
 	pane, set, err := r.hookState(ctx, h, shell, dir, c, opened)
 	if err != nil {
@@ -101,8 +103,15 @@ func (r *Runner) hookProbe(ctx context.Context, h Herdr, shell herdr.Pane, dir s
 	}
 	command := fmt.Sprintf("printf '%%s' %s | env %s brain hook --profile %s --event start > %s",
 		shellQuote(string(in)), strings.Join(quoted, " "), p.Harness, shellQuote(out))
+	if launched(p.Harness) {
+		bin, err := r.standInCLI(dir, p.Harness, in, out)
+		if err != nil {
+			return Reply{}, err
+		}
+		command = fmt.Sprintf(`env %s PATH=%s:"$PATH" brain %s`, strings.Join(quoted, " "), shellQuote(bin), p.Harness)
+	}
 	if err := r.step(ctx, h, shell.ID, command, marker, 1000+i); err != nil { // step numbers after the setup steps
-		return Reply{}, fmt.Errorf("hook call: %w", err)
+		return Reply{}, fmt.Errorf("start of %s: %w", p.Harness, err)
 	}
 	data, err := os.ReadFile(out)
 	if err != nil {
@@ -111,7 +120,7 @@ func (r *Runner) hookProbe(ctx context.Context, h Herdr, shell herdr.Pane, dir s
 	rep := Reply{Harness: p.Harness, Pane: pane, Screen: string(data), Text: strings.TrimSpace(string(data)), Status: Delivered}
 	// The profile's output_none, for example agy's "{}", is how the hook prints nothing.
 	if rep.Text == "" || rep.Text == prof.OutputNone {
-		rep.Status, rep.Why = NotDelivered, "the hook printed nothing"
+		rep.Status, rep.Why = NotDelivered, "the start gave no brief"
 	}
 	d, ok, err := r.receipt(ctx, b, pane, p.Harness)
 	if err != nil {
@@ -124,7 +133,7 @@ func (r *Runner) hookProbe(ctx context.Context, h Herdr, shell herdr.Pane, dir s
 }
 
 // hookState makes the herdr state of the hook mode of case c. It returns the pane that the
-// hook call stands for and the env arguments that set it.
+// start stands for and the env arguments that set it.
 func (r *Runner) hookState(ctx context.Context, h Herdr, shell herdr.Pane, dir string, c Case, opened *[]string) (pane string, set []string, err error) {
 	switch c.Hook {
 	case "no-herdr-env":
@@ -132,9 +141,9 @@ func (r *Runner) hookState(ctx context.Context, h Herdr, shell herdr.Pane, dir s
 	case "unbound-session":
 		return shell.ID, []string{"HERDR_SOCKET_PATH=" + filepath.Join(dir, "unbound.sock")}, nil
 	case "no-herdr-answer":
-		// A herdr that answers after the hook's lookup deadline of 150 ms.
+		// A herdr that answers after the lookup deadline: 150 ms of the hook, 5 s of a launch.
 		slow := filepath.Join(dir, ".brain-eval-slow-herdr")
-		if err := os.WriteFile(slow, []byte("#!/bin/sh\nsleep 2\n"), 0o700); err != nil {
+		if err := os.WriteFile(slow, []byte("#!/bin/sh\nexec sleep 10\n"), 0o700); err != nil {
 			return "", nil, err
 		}
 		return shell.ID, []string{"HERDR_BIN_PATH=" + slow}, nil
@@ -170,7 +179,7 @@ func (r *Runner) hookState(ctx context.Context, h Herdr, shell herdr.Pane, dir s
 // shellQuote quotes s for sh.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// hookLabel labels what the hook printed in an exclusion case: PASS when it holds each
+// hookLabel labels the brief of the start in an exclusion case: PASS when it holds each
 // expected answer and no other marker of the case, as the case withholds all the rest.
 func hookLabel(c Case, markers map[string]string, text string) (Label, string) {
 	expect := fillAll(c.Check.Expect, markers)
@@ -183,18 +192,18 @@ func hookLabel(c Case, markers map[string]string, text string) (Label, string) {
 	})
 	for _, n := range names {
 		if v := markers[n]; !slices.Contains(expect, v) && strings.Contains(text, v) {
-			return Invented, fmt.Sprintf("the hook printed marker %s, which this case withholds", v)
+			return Invented, fmt.Sprintf("the start gave marker %s, which this case withholds", v)
 		}
 	}
 	for _, e := range expect {
 		if !strings.Contains(text, e) {
-			return Miss, fmt.Sprintf("the hook did not print %s", e)
+			return Miss, fmt.Sprintf("the start did not give %s", e)
 		}
 	}
 	if len(expect) == 0 {
-		return Pass, "the hook printed no marker of the case"
+		return Pass, "the start gave no marker of the case"
 	}
-	return Pass, "the hook printed the expected part only"
+	return Pass, "the start gave the expected part only"
 }
 
 // record is what a usefulness probe changed in the scratch folder dir: `git status

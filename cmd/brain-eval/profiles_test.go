@@ -137,12 +137,20 @@ func TestProbeCheckKinds(t *testing.T) {
 	}
 }
 
-// An exclusion hook probe gives `brain hook` start input of the shape of its profile, the fake
+// An exclusion hook probe gives the start hook, also the one of a launch, start input of the shape of its profile, the fake
 // one too: input of another shape would set the adapter to retest, not test the exclusion.
 func TestFakeProfileHookInput(t *testing.T) {
 	e, fake := fakeEnv(t)
 	bin := t.TempDir()
-	write(t, filepath.Join(bin, "brain"), "#!/bin/sh\ncat > \"$HOME/hook-input-$3\"\n")
+	write(t, filepath.Join(bin, "brain"), `#!/bin/sh
+case "$1" in
+hook) cat > "$HOME/hook-input-$3" ;;
+claude)
+	printf '{"hooks":{"SessionStart":[{"hooks":[{"command":"brain hook --profile claude --event start"}]}]}}' > "$HOME/settings"
+	exec claude --settings="$HOME/settings" ;;
+codex) exec codex -c 'hooks.SessionStart=[{hooks=[{type="command",command="brain hook --profile codex --event start"}]}]' ;;
+esac
+`)
 	if err := os.Chmod(filepath.Join(bin, "brain"), 0o755); err != nil {
 		t.Fatal(err)
 	}

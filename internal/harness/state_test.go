@@ -513,3 +513,31 @@ func TestConfiguredNamedHook(t *testing.T) {
 		t.Errorf("%+v, want not configured", s)
 	}
 }
+
+// #472: a pass of a launch run needs no global hook. It says nothing about a global hook, and a
+// hook pass says nothing about a launch.
+func TestLaunchPass(t *testing.T) {
+	e := newEnv(t)
+	p := load(t, "claude")
+	e.cli(t, "claude", "2.1.283 (Claude Code)")
+	pass := Result{Harness: "claude", CLIVersion: "2.1.283", ProfileSHA256: p.SHA256, RunID: "run", Result: Pass, Launch: true}
+	if err := os.MkdirAll(filepath.Dir(e.files.Conformance), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state := func(want State, what string, change func(*Result)) {
+		t.Helper()
+		r := pass
+		change(&r)
+		e.conformance(t, r)
+		if s := check(t, e, fakeHerdr{}, p); s.State() != want {
+			t.Errorf("%s: state %s, want %s", what, s.State(), want)
+		}
+	}
+	state(Verified, "launch pass", func(*Result) {})
+	state(None, "launch fail", func(r *Result) { r.Result = "fail" })
+	state(None, "other profile", func(r *Result) { r.ProfileSHA256 = "00" })
+	state(None, "hook pass with no hook", func(r *Result) { r.Launch = false })
+	entry := e.install(t, p)
+	state(Configured, "launch pass with a global hook", func(*Result) {})
+	state(Verified, "hook pass", func(r *Result) { r.Launch, r.EntrySHA256 = false, entry.SHA256 })
+}
