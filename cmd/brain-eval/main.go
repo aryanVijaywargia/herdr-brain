@@ -52,6 +52,8 @@ scratch git folder, then --prompt to a fresh CLI of each --probe. "{{marker}}" i
 prompt is the fresh marker of the case. With no step and no probe, it only runs the checks.
 Claude and Codex start with brain claude and brain codex, so brain must be on PATH, and no global
 Brain hook of them may be left. Set up first: brain setup, and brain setup --session brain-eval --test <folder>.
+Run brain-eval in a shell outside the brain-eval session. It empties the test store folder before each
+case, except eval-results.json and eval-report.md, so keep no other file there.
 `
 
 // repeated is a flag that can be given more than once.
