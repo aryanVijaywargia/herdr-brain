@@ -43,6 +43,29 @@ var classTests = []classTest{
 	{"private-key", "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nb3Blbn", "-----BEGIN CERTIFICATE-----"},
 	{"password-pair", "db password=hunter2", "reset the password in the UI"},
 	{"password-pair", "PWD: s3cr3t!", "password: "},
+	{"password-pair", `{"user":"al","password":"hunter2"}`, `{"password": {"type": "string"}, "user": "al"}`},
+	{"password-pair", `curl -d "{\"password\": \"hunter2\"}"`, `{"password": "<password>"}`},
+	{"password-pair", "db_password: hunter2", "docs/password-reset.md"},
+	{"password-pair", "login --password hunter2", "use --password to sign in, or the --password flag."},
+	{"password-pair", "login --db-password 'hunter 2'", `login --password "$DB_PASSWORD" --user al`},
+	{"password-pair", "login --password '$ecret'", "docker login --password-stdin"},
+	{"password-pair", "mysql -u alice -phunter2 shop", "mysql -u alice -p shop; mkdir -pv a"},
+	{"password-pair", "sshpass -p hunter2 ssh al@host", "sshpass -e ssh -p 2222 al@host"},
+	{"password-pair", "sshpass -v -p'hunter 2' ssh al@host", `sshpass -p "$SSH_PASS" ssh -p 2222 al@host`},
+	{"password-pair", "curl -u alice:hunter2 https://example.invalid", "curl -u alice https://example.invalid:8080"},
+	{"password-pair", "curl -sSu 'alice:$ecret' https://example.invalid", `curl -u "$USER:$PASS" https://example.invalid`},
+	{"password-pair", `curl "https://example.invalid?a=1&b=2" --user "alice:hunter 2"`, `curl -u "${USER:-al}:${PASS}" https://example.invalid`},
+	{"password-pair", "curl https://example.invalid \\\n  --proxy-user alice:hunter2", "curl -s https://example.invalid; docker run -u 1000:1000 img"},
+	{"password-pair", `mysql -e "a; b" -phunter2`, "curl --url https://example.invalid -o out:1"},
+	{"url-password", "postgres://alice:p@ss@localhost/db", "postgres://alice@localhost:5432/db"},
+	{"url-password", "https://alice:hunter2@example.invalid", `{"url":"http://localhost:3000","email":"a@example.invalid"}`},
+	{"url-password", "redis://:hunter2@localhost", "postgres://alice:${DB_PASS}@localhost and postgres://alice:[secret]@localhost"},
+	{"env-secret", "API_KEY: hunter2", "TOKENS: 4096"},
+	{"env-secret", `{"API_KEY":"hunter2"}`, `{"API_KEY":"${API_KEY}"}`},
+	{"token-pair", "api_key=Synthetic1a2b", "api_key=os.environ[name1]"},
+	{"token-pair", "aws_secret_access_key = " + strings.Repeat("aB3/", 10), "token: internal/auth2/token.go"},
+	{"token-pair", `{"accessToken": "Synthetic1a2b"}`, "function f(token: string, max_tokens: number)"},
+	{"token-pair", "deploy --token Synthetic1a2b", "the token expires in 12345678 seconds"},
 	{"env-secret", "DB_TOKEN=abc123", "DB_HOST=localhost"},
 	{"env-secret", "  export STRIPE_SECRET_KEY = zz", "export API_KEY="},
 	{"env-secret", `python -c "import os; os.environ['X']" API_KEY=abc123`, "Pass the token and the key to the client."},
@@ -83,6 +106,26 @@ func TestFindRange(t *testing.T) {
 	for i, h := range hits {
 		if got := text[h.Start:h.End]; got != want[i] {
 			t.Errorf("hit %d (%s) covers %q, want %q", i, h.Class, got, want[i])
+		}
+	}
+}
+
+// TestFindWholeValue checks that a hit covers the whole value, and that it keeps the text around
+// it where the form allows.
+func TestFindWholeValue(t *testing.T) {
+	for _, tt := range []struct{ text, want string }{
+		{`password="correct horse battery" next`, `password="correct horse battery"`},
+		{`DB_PASSWORD='correct horse' next`, `DB_PASSWORD='correct horse'`},
+		{`{"password":"a\"b c","user":"al"}`, `password":"a\"b c"`},
+		{`-d "{\"password\":\"a b\"}"`, `password\":\"a b\"`},
+		{"login --password hunter2 --user al", "--password hunter2"},
+		{"mysql -u alice -p'a b' shop", "-p'a b'"},
+		{"sshpass -p hunter2 ssh al@host", "-p hunter2"},
+		{`curl -u "alice:a b" x`, `"alice:a b"`},
+		{"postgres://alice:hunter2@localhost/db", "hunter2"},
+	} {
+		if !slices.ContainsFunc(Find(tt.text), func(h Hit) bool { return tt.text[h.Start:h.End] == tt.want }) {
+			t.Errorf("Find(%q) = %v, want a hit on %q", tt.text, Find(tt.text), tt.want)
 		}
 	}
 }
