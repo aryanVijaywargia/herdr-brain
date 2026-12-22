@@ -159,7 +159,7 @@ func TestRun(t *testing.T) {
 	}{
 		{[]string{"-h"}, 0, "usage: brain-eval", ""},
 		{[]string{"--nope"}, 2, "", "usage: brain-eval"},
-		{nil, 1, "", "run `brain setup` first"}, // a scratch HOME has no install
+		{nil, 1, "", "has no binding"}, // a scratch HOME has no install
 	}
 	for _, tt := range tests {
 		var out, errOut bytes.Buffer

@@ -19,7 +19,6 @@ import (
 	"github.com/aryanVijaywargia/herdr-brain/internal/adapter"
 	"github.com/aryanVijaywargia/herdr-brain/internal/brief"
 	"github.com/aryanVijaywargia/herdr-brain/internal/harness"
-	"github.com/aryanVijaywargia/herdr-brain/internal/install"
 	"github.com/aryanVijaywargia/herdr-brain/internal/output"
 	"github.com/aryanVijaywargia/herdr-brain/internal/paths"
 	"github.com/aryanVijaywargia/herdr-brain/internal/store"
@@ -191,7 +190,7 @@ func readConformance(t *testing.T, e *env) map[string]harness.Result {
 }
 
 // A delivery run writes a pending record before its cases and the result of the completed
-// run after them, with the CLI version, the profile hash, the entry hash and the run id. A
+// run after them, with the CLI version, the profile hash, the launch mark and the run id. A
 // Codex pass needs a passed full-size brief (E8-S2). The record of the other harness stays.
 func TestConformanceRecord(t *testing.T) {
 	tests := []struct {
@@ -245,12 +244,8 @@ func TestConformanceRecord(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rec, err := install.Read(e.r.Install)
-			if err != nil {
-				t.Fatal(err)
-			}
 			want := harness.Result{Harness: tt.harness, CLIVersion: "2.1.283", ProfileSHA256: p.SHA256,
-				EntrySHA256: rec.Entries[tt.harness].SHA256, RunID: runID(e.r.Now()), Result: tt.want, At: e.r.Now()}
+				Launch: true, RunID: runID(e.r.Now()), Result: tt.want, At: e.r.Now()}
 			if g := got[tt.harness]; g != want {
 				t.Errorf("record %+v, want %+v", g, want)
 			}
@@ -415,16 +410,24 @@ func TestAgentArgs(t *testing.T) {
 	}
 }
 
-// brainOnPath puts a fake brain on the PATH. Its hook writes its arguments and herdr
-// variables to log, and prints print.txt of its folder when HERDR_ENV is 1.
+// brainOnPath puts a fake brain on the PATH. It writes its arguments and herdr variables to
+// log. When HERDR_ENV is 1, its hook prints print.txt of its folder, and its launch gives that
+// text to the CLI on the PATH: to claude with a flag, to codex with a start hook. Else the
+// launch starts the plain CLI.
 func brainOnPath(t *testing.T) (log string) {
 	t.Helper()
 	bin := t.TempDir()
 	log = filepath.Join(bin, "log")
 	write(t, filepath.Join(bin, "brain"), `#!/bin/sh
-cat > /dev/null
+[ "$1" != hook ] || cat > /dev/null
 echo "$*|${HERDR_ENV-}|${HERDR_PANE_ID-}|${HERDR_WORKSPACE_ID-}|${HERDR_SOCKET_PATH-}|${HERDR_BIN_PATH-}" >> `+shellQuote(log)+`
-if [ "${HERDR_ENV-}" = 1 ]; then cat print.txt; fi
+on=${HERDR_ENV-}
+case "$1$on" in
+hook1) cat print.txt ;;
+claude1) exec claude --append-system-prompt-file=print.txt ;;
+codex1) exec codex -c 'hooks.SessionStart=[{hooks=[{type="command",command="cat print.txt"}]}]' ;;
+claude | codex) exec "$1" ;;
+esac
 `)
 	if err := os.Chmod(filepath.Join(bin, "brain"), 0o755); err != nil {
 		t.Fatal(err)
@@ -437,8 +440,8 @@ if [ "${HERDR_ENV-}" = 1 ]; then cat print.txt; fi
 	return log
 }
 
-// An exclusion case calls `brain hook` with the herdr state of its mode, and labels what the
-// hook printed: a marker that the case withholds is INVENTED.
+// An exclusion case runs `brain <kind>` with the herdr state of its mode, and labels the brief
+// that the CLI gets: a marker that the case withholds is INVENTED.
 func TestExclusionHook(t *testing.T) {
 	tests := []struct {
 		mode   string
@@ -473,12 +476,12 @@ func TestExclusionHook(t *testing.T) {
 			}
 			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 			if len(lines) != 2 {
-				t.Fatalf("hook calls %q, want one for each CLI", lines)
+				t.Fatalf("brain calls %q, want one for each CLI", lines)
 			}
 			for i, h := range []string{"claude", "codex"} {
 				f := strings.Split(lines[i], "|")
-				if f[0] != "hook --profile "+h+" --event start" || !tt.check(e, f) {
-					t.Errorf("hook call %q, want the %s state", lines[i], tt.mode)
+				if f[0] != h || !tt.check(e, f) {
+					t.Errorf("brain call %q, want the %s state", lines[i], tt.mode)
 				}
 			}
 			for _, r := range readResults(t, e) {
@@ -803,7 +806,11 @@ func (e *env) sessionHook(t *testing.T, zone *time.Location, printed func(global
 			}
 			sum := sha256.Sum256([]byte(printed(br.Global, br.Workspace, withLine)))
 			h, sess := hex.EncodeToString(sum[:]), session
-			_, err = store.InsertDelivery(context.Background(), tx, store.Delivery{Profile: kind, HerdrSession: &sess,
+			id, err := e.launchID(tx, kind, pane)
+			if err != nil {
+				return err
+			}
+			_, err = store.InsertDelivery(context.Background(), tx, store.Delivery{Profile: kind, HerdrSession: &sess, LaunchID: id,
 				PaneID: pane, AgentSessionID: &agent, WorkspaceKey: &key, BriefHash: &h, OutputGeneration: &br.Generation,
 				ItemRevisions: br.Revisions, Result: store.ResultEmitted, At: e.r.Now(), TranscriptPath: &transcript})
 			return err

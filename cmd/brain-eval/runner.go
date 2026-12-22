@@ -34,6 +34,10 @@ type Herdr interface {
 	WaitOutput(ctx context.Context, id, re string, timeout time.Duration) (string, error)
 	// StartAgent starts agent name of kind in pane id with the CLI arguments args.
 	StartAgent(ctx context.Context, name, kind, id string, args []string) error
+	// Agent returns the agent state of pane id, and RenameAgent names its agent: for a CLI that
+	// `brain <kind>` started.
+	Agent(ctx context.Context, id string) (herdr.Agent, error)
+	RenameAgent(ctx context.Context, id, name string) error
 	// SendKeys presses keys in pane id.
 	SendKeys(ctx context.Context, id string, keys ...string) error
 	PromptAgent(ctx context.Context, target, text string, timeout time.Duration) error
@@ -48,8 +52,10 @@ type Server interface {
 
 // Timeouts of a run. Each value is the project's own choice, with no source in a story.
 type Timeouts struct {
-	Call   time.Duration // one herdr call: 10 s
-	Start  time.Duration // an agent start, which herdr bounds at 30 s itself: 60 s
+	Call  time.Duration // one herdr call: 10 s
+	Start time.Duration // an agent start, which herdr bounds at 30 s itself: 60 s
+	// Settle is how long a CLI that `brain <kind>` started must stay idle to count as ready: 3 s.
+	Settle time.Duration
 	Prompt time.Duration // one probe prompt, until the agent is done: 5 min
 	Step   time.Duration // one setup step: 60 s
 	// Map is the wait until a new case workspace is mapped. herdr saves a new workspace
@@ -63,6 +69,7 @@ type Timeouts struct {
 var defaultTimeouts = Timeouts{
 	Call:   10 * time.Second,
 	Start:  60 * time.Second,
+	Settle: 3 * time.Second,
 	Prompt: 5 * time.Minute,
 	Step:   60 * time.Second,
 	Map:    30 * time.Second,
@@ -93,7 +100,10 @@ type Runner struct {
 	Timeouts    Timeouts
 	Now         func() time.Time
 	Version     func(ctx context.Context, harness string) (string, error) // the CLI version of harness
-	Stdout      io.Writer
+	// Launch returns why `brain <kind>` cannot start the CLI of kind with Brain, or "".
+	Launch func(ctx context.Context, kind string) string
+	Self   string // the brain-eval binary: the stand-in CLI of the exclusion cases runs it
+	Stdout io.Writer
 	// Profiles holds the harness profiles that the probes can ask (adapter.LoadAll); nil is the
 	// embedded set.
 	Profiles fs.FS
@@ -110,7 +120,7 @@ var errSetup = errors.New("not set up for an eval run")
 // case: the probes of the cases that did not run are skipped there. It writes the report of
 // the run next to it, and the conformance record of each harness whose delivery stage it runs.
 func (r *Runner) Run(ctx context.Context, cases []Case) (out []Outcome, err error) {
-	b, skip, err := r.check(cases)
+	b, skip, err := r.check(ctx, cases)
 	if err != nil {
 		return nil, err
 	}
@@ -163,19 +173,23 @@ func (r *Runner) Run(ctx context.Context, cases []Case) (out []Outcome, err erro
 }
 
 // check runs the setup checks and returns the test binding, and the reason to skip each
-// harness whose Brain hook is missing: its probes cannot show a delivery. It only reads.
-func (r *Runner) check(cases []Case) (bindings.Binding, map[string]string, error) {
-	rec, err := install.Read(r.Install)
-	if err != nil {
-		return bindings.Binding{}, nil, err
-	}
-	if len(rec.Entries) == 0 {
-		return bindings.Binding{}, nil, fmt.Errorf("%w: no Brain hook is installed; run `brain setup` first", errSetup)
-	}
+// harness that cannot get Brain the way that its users do: its probes cannot show a delivery.
+// It only reads.
+func (r *Runner) check(ctx context.Context, cases []Case) (bindings.Binding, map[string]string, error) {
 	skip := map[string]string{}
 	for _, c := range cases {
 		for _, p := range c.Probes {
 			if _, done := skip[p.Harness]; done {
+				continue
+			}
+			if launched(p.Harness) {
+				why, err := r.launchable(ctx, p.Harness)
+				if err != nil {
+					return bindings.Binding{}, nil, err
+				}
+				if why != "" {
+					skip[p.Harness] = why
+				}
 				continue
 			}
 			if err := r.hookInstalled(p.Harness); errors.Is(err, errSetup) {
@@ -187,6 +201,24 @@ func (r *Runner) check(cases []Case) (bindings.Binding, map[string]string, error
 	}
 	b, err := r.testBinding()
 	return b, skip, err
+}
+
+// launchable returns why the probes of harness cannot test `brain <harness>`, or "". A global
+// Brain hook of an older Brain also gives the brief, so with it a probe would not show that the
+// launch works.
+func (r *Runner) launchable(ctx context.Context, harness string) (string, error) {
+	p, err := adapter.LoadFS(r.Profiles, harness)
+	if err != nil {
+		return "", err
+	}
+	st, err := (&install.Installer{Record: r.Install}).WouldUninstall(p)
+	if err != nil {
+		return "", err
+	}
+	if st != install.NotInstalled && st != install.NotFound {
+		return fmt.Sprintf("%s still has the old global Brain hook, so the run cannot test brain %s; run `brain setup` to remove it", harness, harness), nil
+	}
+	return call(ctx, r.Timeouts.Call, func(ctx context.Context) (string, error) { return r.Launch(ctx, harness), nil })
 }
 
 // hookInstalled checks that the hook file of harness still holds the recorded Brain entry: a

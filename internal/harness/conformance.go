@@ -29,9 +29,11 @@ type Result struct {
 	Harness       string `json:"harness"`        // the profile kind, for example "codex"
 	CLIVersion    string `json:"cli_version"`    // the version word of `<cli> --version`
 	ProfileSHA256 string `json:"profile_sha256"` // adapter.Profile.SHA256
-	EntrySHA256   string `json:"entry_sha256"`   // install.Entry.SHA256
-	RunID         string `json:"run_id"`
-	Result        string `json:"result"` // pending, pass, fail or inconclusive
+	EntrySHA256   string `json:"entry_sha256"`   // install.Entry.SHA256; "" for a launch run
+	// Launch: the run started the CLI with `brain <kind>`, not with a global Brain hook.
+	Launch bool   `json:"launch,omitempty"`
+	RunID  string `json:"run_id"`
+	Result string `json:"result"` // pending, pass, fail or inconclusive
 	// At is the time the run completed. A retest marker after it invalidates the pass.
 	At time.Time `json:"at"`
 }

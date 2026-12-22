@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -24,6 +25,18 @@ import (
 // brief hash hash. hash "" is the hash of the brief of that generation.
 func (e *env) hook(t *testing.T, res store.Result, hash string) {
 	e.hookText(t, res, hash, func() string { return "facts\n" })
+}
+
+// launchID makes the launch record of the CLI of kind in pane and returns its id, or nil for a
+// CLI that starts with no launch.
+func (e *env) launchID(tx *sql.Tx, kind, pane string) (*int64, error) {
+	if !launched(kind) || e.globalHook {
+		return nil, nil
+	}
+	ws, _, _ := strings.Cut(pane, ":")
+	id, err := store.InsertLaunch(context.Background(), tx, store.Launch{IDHash: briefSum(pane, ""), Socket: e.socket, WorkspaceID: ws,
+		PaneID: pane, CLI: kind, Started: time.Now()})
+	return &id, err
 }
 
 // hookText is hook with the global part text(), which each Brain call of a setup step reads
@@ -64,7 +77,11 @@ func (e *env) hookText(t *testing.T, res store.Result, hash string, text func() 
 		}
 		defer s.Close() //nolint:errcheck // test
 		if err := s.Write(context.Background(), func(tx *sql.Tx) error {
-			_, err := store.InsertDelivery(context.Background(), tx, d)
+			var err error
+			if d.LaunchID, err = e.launchID(tx, kind, pane); err != nil {
+				return err
+			}
+			_, err = store.InsertDelivery(context.Background(), tx, d)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -130,6 +147,8 @@ func TestResultStatus(t *testing.T) {
 		}, Delivered, Pass, "", NotDelivered, Miss},
 		{"another brief hash", "claude", func(t *testing.T, e *env) { e.hook(t, store.ResultEmitted, strings.Repeat("0", 64)) },
 			NotDelivered, "", "another brief hash", NotDelivered, Miss},
+		{"receipt of a global hook", "claude", func(t *testing.T, e *env) { e.globalHook = true; e.hook(t, store.ResultEmitted, "") },
+			NotDelivered, "", "not of a brain launch", NotDelivered, Miss},
 		{"withheld receipt", "codex", func(t *testing.T, e *env) { e.hook(t, store.ResultWithheld, "") },
 			NotDelivered, "", "the receipt is withheld", NotDelivered, Miss},
 		{"no receipt", "codex", func(*testing.T, *env) {},
@@ -196,38 +215,47 @@ func TestVisibleReadForClaude(t *testing.T) {
 	}
 }
 
-// A probe of a CLI whose Brain hook is missing is skipped with the reason, and never starts
-// its CLI; the other probes run.
-func TestMissingHookSkips(t *testing.T) {
+// A probe of a CLI that cannot get Brain as its users do is skipped with the reason, and never
+// starts its CLI; the other probes run. Claude and Codex need no global hook, and an old one
+// would hide a broken launch (#472). A CLI with no launch data needs its global hook.
+func TestUntestableCLISkips(t *testing.T) {
 	tests := []struct {
-		name   string
-		change func(t *testing.T, e *env)
+		name, harness, why string
+		change             func(t *testing.T, e *env)
 	}{
-		{"no hook of a probe", func(t *testing.T, e *env) {
-			rm(t, filepath.Join(e.data, "install.json"))
-			e.install(t, "claude")
+		{"old global hook", "codex", "still has the old global Brain hook", func(t *testing.T, e *env) { e.install(t, "codex") }},
+		{"no launch", "codex", "older than", func(_ *testing.T, e *env) {
+			e.r.Launch = func(_ context.Context, kind string) string {
+				return map[string]string{"codex": "codex 0.1.0 is older than 0.165.0"}[kind]
+			}
 		}},
-		{"hook taken out of its file", func(t *testing.T, e *env) {
-			write(t, filepath.Join(e.home, ".codex", "hooks.json"), `{}`)
-		}},
+		{"no global hook of a CLI with no launch data", "agy", "hook of agy is not installed", func(*testing.T, *env) {}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newEnv(t)
 			tt.change(t, e)
 			c := Case{ID: "c", Check: Check{Expect: []string{"x"}},
-				Probes: []Probe{{Harness: "codex", Prompt: "p"}, {Harness: "claude", Prompt: "p"}}}
+				Probes: []Probe{{Harness: tt.harness, Prompt: "p"}, {Harness: "claude", Prompt: "p"}}}
+			if tt.harness == "agy" {
+				c.Probes = c.Probes[:1]
+				fsys := fakeProfiles(t)
+				fsys["agy.toml"].Data = bytes.Replace(fsys["agy.toml"].Data, []byte("/tmp/brain-eval-agy"), []byte(t.TempDir()), 1)
+				e.r.Profiles = fsys
+			}
 			if _, err := e.r.Run(context.Background(), []Case{c}); err != nil {
 				t.Fatal(err)
 			}
 			rs := readResults(t, e)
-			if len(rs) != 2 || rs[0].Status != string(Skipped) || rs[0].Label != "" ||
-				!strings.Contains(rs[0].Why, "hook of codex is not installed") || rs[1].Status == string(Skipped) {
-				t.Errorf("results %+v, want codex skipped with the reason and claude run", rs)
+			if len(rs) != len(c.Probes) || rs[0].Status != string(Skipped) || rs[0].Label != "" || !strings.Contains(rs[0].Why, tt.why) {
+				t.Errorf("results %+v, want %s skipped with %q", rs, tt.harness, tt.why)
+			}
+			if len(rs) == 2 && rs[1].Status == string(Skipped) {
+				t.Errorf("claude: %+v, want it to run", rs[1])
 			}
 			for _, p := range e.fake.panes {
-				if p.pane.Agent != nil && *p.pane.Agent == "codex" {
-					t.Errorf("the run started codex in pane %s", p.pane.ID)
+				if p.kind == tt.harness {
+					t.Errorf("the run started %s in pane %s", tt.harness, p.pane.ID)
 				}
 			}
 		})

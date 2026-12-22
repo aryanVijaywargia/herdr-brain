@@ -24,6 +24,7 @@ import (
 
 	"github.com/aryanVijaywargia/herdr-brain/internal/adapter"
 	"github.com/aryanVijaywargia/herdr-brain/internal/herdr"
+	"github.com/aryanVijaywargia/herdr-brain/internal/launch"
 	"github.com/aryanVijaywargia/herdr-brain/internal/paths"
 	"github.com/aryanVijaywargia/herdr-brain/internal/store"
 )
@@ -49,7 +50,8 @@ The stage ends with one summary line, such as "regression: 24 of 24 pass". It ne
 Else runs one ad-hoc case in the brain-eval test session: each --step in a shell pane of a fresh
 scratch git folder, then --prompt to a fresh CLI of each --probe. "{{marker}}" in a step or the
 prompt is the fresh marker of the case. With no step and no probe, it only runs the checks.
-Set up first: brain setup, and brain setup --session brain-eval --test <folder>.
+Claude and Codex start with brain claude and brain codex, so brain must be on PATH, and no global
+Brain hook of them may be left. Set up first: brain setup, and brain setup --session brain-eval --test <folder>.
 `
 
 // repeated is a flag that can be given more than once.
@@ -63,6 +65,13 @@ func main() {
 }
 
 func run(args, environ []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == standInCommand { // hidden: only an exclusion case runs it
+		if err := standIn(args[1:], stdout); err != nil {
+			fmt.Fprintf(stderr, "brain-eval %s: %v\n", standInCommand, err)
+			return 1
+		}
+		return 0
+	}
 	cases, err := parse(args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stdout, usage)
@@ -211,7 +220,13 @@ func resultLine(res store.EvalResult) string {
 
 // newRunner returns the Runner of a real run with the process environment environ.
 func newRunner(environ []string, stdout io.Writer) (*Runner, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
 	r := &Runner{
+		Self:    self,
+		Launch:  func(ctx context.Context, kind string) string { return launchFault(ctx, environ, kind) },
 		Environ: environ,
 		Herdr: func(t herdr.Target) (Herdr, error) {
 			c, err := newClient(environ, t)
@@ -251,6 +266,23 @@ func newRunner(environ []string, stdout io.Writer) (*Runner, error) {
 		*f.dst = p
 	}
 	return r, nil
+}
+
+// launchFault returns why the `brain <kind>` on the PATH of environ cannot start the CLI of kind
+// with Brain flags, or "".
+func launchFault(ctx context.Context, environ []string, kind string) string {
+	brain, err := onPath(environ, "brain")
+	if err != nil {
+		return err.Error()
+	}
+	c, err := launch.CheckCLI(ctx, environ, kind, brain)
+	if err != nil {
+		return fmt.Sprintf("brain %s cannot start %s: %v", kind, kind, err)
+	}
+	if c.Plain != "" {
+		return fmt.Sprintf("brain %s starts the plain %s: %s", kind, kind, c.Plain)
+	}
+	return ""
 }
 
 // alive reports whether process pid still runs. EPERM means that it runs as another user.

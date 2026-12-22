@@ -127,6 +127,18 @@ func (c *Client) StartAgent(ctx context.Context, name, kind, id string) error {
 	return nil
 }
 
+// RenameAgent gives the agent in the pane with id the name of the later calls, from `herdr
+// agent rename`: an agent that `herdr agent start` did not start has none.
+func (c *Client) RenameAgent(ctx context.Context, id, name string) error {
+	if err := checkPaneID(id); err != nil {
+		return fmt.Errorf("herdr agent rename: %w", err)
+	}
+	if _, err := c.run(ctx, "agent", "rename", id, name); err != nil {
+		return fmt.Errorf("herdr agent rename: %w", err)
+	}
+	return nil
+}
+
 // PromptAgent sends text to the agent target and waits until the agent is done, from `herdr
 // agent prompt --wait`.
 func (c *Client) PromptAgent(ctx context.Context, target, text string, timeout time.Duration) error {

@@ -12,9 +12,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aryanVijaywargia/herdr-brain/internal/adapter"
 	"github.com/aryanVijaywargia/herdr-brain/internal/herdr"
+	"github.com/aryanVijaywargia/herdr-brain/internal/launch"
 )
 
 // client is the herdr client of a real run. herdr.Client starts an agent with no CLI
@@ -22,8 +24,9 @@ import (
 // arguments (E10-S3).
 type client struct {
 	*herdr.Client
-	bin string
-	env []string
+	socket herdr.Socket
+	bin    string
+	env    []string
 }
 
 func newClient(environ []string, t herdr.Target) (*client, error) {
@@ -40,7 +43,12 @@ func newClient(environ []string, t herdr.Target) (*client, error) {
 		return k == "HERDR_SESSION" || k == "HERDR_SOCKET_PATH"
 	})
 	env = append(env, "HERDR_SESSION="+t.Session, "HERDR_SOCKET_PATH="+t.Socket)
-	return &client{Client: c, bin: bin, env: env}, nil
+	return &client{Client: c, socket: herdr.Socket{Path: t.Socket}, bin: bin, env: env}, nil
+}
+
+// Agent returns the agent state of pane id.
+func (c *client) Agent(ctx context.Context, id string) (herdr.Agent, error) {
+	return c.socket.Agent(ctx, id)
 }
 
 // StartAgent starts agent name of kind in pane id with the CLI arguments args.
@@ -84,16 +92,25 @@ func herdrBinary(environ []string) (string, error) {
 	if bin := lookup(environ, "HERDR_BIN_PATH"); bin != "" {
 		return bin, nil
 	}
+	bin, err := onPath(environ, "herdr")
+	if err != nil {
+		return "", fmt.Errorf("HERDR_BIN_PATH is not set and %w", err)
+	}
+	return bin, nil
+}
+
+// onPath returns the first executable file name on the PATH of environ.
+func onPath(environ []string, name string) (string, error) {
 	for _, dir := range filepath.SplitList(lookup(environ, "PATH")) {
 		if !filepath.IsAbs(dir) {
 			continue
 		}
-		p := filepath.Join(dir, "herdr")
+		p := filepath.Join(dir, name)
 		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
 			return p, nil
 		}
 	}
-	return "", errors.New("herdr not found: HERDR_BIN_PATH is not set and herdr is not on PATH")
+	return "", fmt.Errorf("%s is not on PATH", name)
 }
 
 // lookup returns the value of key in environ; the last entry wins, as in os/exec.
@@ -169,7 +186,8 @@ func (r *Runner) startCLI(ctx context.Context, h Herdr, shell herdr.Pane, dir, n
 	return r.splitStart(ctx, h, shell, dir, name, kind, args, opened)
 }
 
-// splitStart opens a pane beside the shell pane in dir and starts agent name of kind in it.
+// splitStart opens a pane beside the shell pane in dir and starts agent name of kind in it: with
+// `brain <kind>` when the CLI has launch data, as users start it (#472), else with herdr.
 func (r *Runner) splitStart(ctx context.Context, h Herdr, shell herdr.Pane, dir, name, kind string, args []string, opened *[]string) (herdr.Pane, error) {
 	pane, err := call(ctx, r.Timeouts.Call, func(ctx context.Context) (herdr.Pane, error) {
 		return h.SplitPane(ctx, shell.ID, dir, false)
@@ -178,11 +196,81 @@ func (r *Runner) splitStart(ctx context.Context, h Herdr, shell herdr.Pane, dir,
 		return herdr.Pane{}, err
 	}
 	*opened = append(*opened, pane.ID)
+	if launched(kind) {
+		return pane, r.launchAgent(ctx, h, name, kind, pane.ID, args)
+	}
 	_, err = call(ctx, r.Timeouts.Start, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, h.StartAgent(ctx, name, kind, pane.ID, args)
 	})
 	return pane, err
 }
+
+// launched reports whether `brain <kind>` starts the CLI of kind. Such a CLI gets Brain from its
+// launch, and needs no global hook.
+func launched(kind string) bool { return slices.Contains(launch.Kinds(), kind) }
+
+// launchAgent types `brain <kind> args` into the shell of pane id, as the herdr actions "Brain:
+// new Claude pane" and "Brain: new Codex pane" do, waits until the CLI is ready, and names its
+// agent name. A CLI that is blocked at its start gives the error code of `herdr agent start`,
+// and has its name then too.
+func (r *Runner) launchAgent(ctx context.Context, h Herdr, name, kind, id string, args []string) error {
+	command := "brain " + kind
+	for _, a := range args {
+		command += " " + shellQuote(a)
+	}
+	if _, err := call(ctx, r.Timeouts.Call, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, h.RunInPane(ctx, id, command)
+	}); err != nil {
+		return err
+	}
+	last := "no agent"
+	var ready time.Time // the start of the idle status that lasts; zero for none
+	err := r.poll(ctx, r.Timeouts.Start, func() (bool, error) {
+		a, err := call(ctx, r.Timeouts.Call, func(ctx context.Context) (herdr.Agent, error) { return h.Agent(ctx, id) })
+		if hasCode(err, "agent_not_found") {
+			last, ready = "no agent", time.Time{}
+			return false, nil // the CLI does not run yet
+		}
+		if err != nil {
+			return false, err
+		}
+		last = fmt.Sprintf("agent %q, %s", a.Agent, a.Status)
+		switch {
+		case a.Agent != kind:
+			ready = time.Time{}
+		case a.Status == statusBlocked:
+			ready = time.Time{}
+			return true, nil
+		case a.Status == herdr.StatusIdle || a.Status == herdr.StatusDone:
+			// A CLI can look idle for a moment before it draws a start dialog.
+			if ready.IsZero() {
+				ready = time.Now()
+			}
+			return time.Since(ready) >= r.Timeouts.Settle, nil
+		default:
+			ready = time.Time{}
+		}
+		return false, nil
+	})
+	if errors.Is(err, errWaitTimeout) {
+		return fmt.Errorf("brain %s started no ready %s in pane %s in %s: herdr shows %s", kind, kind, id, r.Timeouts.Start, last)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := call(ctx, r.Timeouts.Call, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, h.RenameAgent(ctx, id, name)
+	}); err != nil {
+		return err
+	}
+	if ready.IsZero() {
+		return fmt.Errorf("brain %s: agent %s is blocked during startup (agent_not_ready)", kind, name)
+	}
+	return nil
+}
+
+// statusBlocked is the herdr status of an agent at a dialog.
+const statusBlocked = "blocked"
 
 // answerTrust answers the folder-trust dialog of agent name in pane, a CLI of kind that did not
 // get ready in folder dir. It answers only a dialog of trustDialogs that names dir, and returns

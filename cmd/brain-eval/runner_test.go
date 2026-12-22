@@ -26,6 +26,14 @@ import (
 	"github.com/aryanVijaywargia/herdr-brain/internal/workspace"
 )
 
+// TestMain runs the test binary as brain-eval for the stand-in CLI.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == standInCommand {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
 const mainSocket = "/tmp/brain-main-fake/herdr.sock"
 
 // fakePane is a pane of the fake herdr.
@@ -43,6 +51,7 @@ type fakePane struct {
 	asking  bool     // its agent shows the folder-trust dialog
 	choice  int      // the selected answer of that dialog: 0 "No, exit", 1 "Yes, I trust this folder"
 	kind    string   // the kind of its agent
+	status  string   // the herdr status of its agent; "" for no agent
 }
 
 // trustScreen is the folder-trust dialog of Claude Code 2.1.292 in folder dir, as herdr reads it
@@ -99,6 +108,8 @@ type fakeHerdr struct {
 	saveIn    map[string]int    // workspace id to the Workspaces calls before its save
 	saveAfter int
 	noSave    bool
+	noAgent   bool   // brain <kind> starts no CLI
+	closedDir string // when set, each closed pane has a file with its id here
 }
 
 func newFake(store, session string) *fakeHerdr {
@@ -209,6 +220,11 @@ func (f *fakeHerdr) ClosePane(_ context.Context, id string) error {
 		return err
 	}
 	p.closed = true
+	if f.closedDir != "" {
+		if err := os.WriteFile(filepath.Join(f.closedDir, id), nil, 0o600); err != nil {
+			return err
+		}
+	}
 	if !f.stuck {
 		f.alive[p.shell] = false
 		for _, fg := range p.fg {
@@ -224,11 +240,17 @@ func (f *fakeHerdr) RunInPane(_ context.Context, id, command string) error {
 		return err
 	}
 	p.ran = append(p.ran, command)
+	if kind, _, _ := strings.Cut(strings.TrimPrefix(command, "brain "), " "); strings.HasPrefix(command, "brain ") && launched(kind) {
+		return f.launch(p, kind, command)
+	}
 	if f.onRun != nil {
 		f.onRun()
 	}
 	cmd := exec.Command("sh", "-c", command)
 	cmd.Dir = p.cwd
+	if f.closedDir != "" { // for the real brain
+		cmd.Env = append(os.Environ(), "HERDR_PANE_ID="+id, "HERDR_WORKSPACE_ID="+p.pane.WorkspaceID)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return err
@@ -249,6 +271,45 @@ func (f *fakeHerdr) WaitOutput(_ context.Context, id, re string, _ time.Duration
 		}
 	}
 	return "", errors.New("wait-output timed out")
+}
+
+// launch runs the typed command `brain <kind> args`: the CLI gets the args as the shell reads
+// them. A CLI at a dialog is blocked.
+func (f *fakeHerdr) launch(p *fakePane, kind, command string) error {
+	if f.noAgent {
+		return nil
+	}
+	out, err := exec.Command("sh", "-c", `brain() { shift; for a; do printf '%s\n' "$a"; done; }; `+command).Output()
+	if err != nil {
+		return err
+	}
+	args := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	p.status = herdr.StatusIdle
+	if err := f.StartAgent(context.Background(), "", kind, p.pane.ID, args); hasCode(err, "agent_not_ready") {
+		p.status = statusBlocked
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+func (f *fakeHerdr) Agent(_ context.Context, id string) (herdr.Agent, error) {
+	p, err := f.get(id)
+	if err != nil {
+		return herdr.Agent{}, err
+	}
+	if p.status == "" {
+		return herdr.Agent{}, errors.New("agent target not found (agent_not_found)")
+	}
+	return herdr.Agent{PaneID: id, Agent: p.kind, Status: p.status}, nil
+}
+
+func (f *fakeHerdr) RenameAgent(_ context.Context, id, name string) error {
+	if _, err := f.get(id); err != nil {
+		return err
+	}
+	f.agents[name] = id
+	return nil
 }
 
 func (f *fakeHerdr) StartAgent(_ context.Context, name, kind, id string, args []string) error {
@@ -383,18 +444,22 @@ type env struct {
 	server                           *fakeServer
 	sessionCalls                     int
 	r                                *Runner
+	globalHook                       bool // the receipts are of a global hook, with no launch
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{home: t.TempDir(), testStore: filepath.Join(t.TempDir(), "store"), socket: filepath.Join(t.TempDir(), "herdr.sock"),
 		running: true, server: &fakeServer{}}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.data = filepath.Join(e.home, ".local", "share", "brain")
 	e.mainStore = filepath.Join(e.data, "main")
 	write(t, filepath.Join(e.mainStore, "brain.db"), "real rows")
 	write(t, filepath.Join(e.home, ".claude", "settings.json"), `{"theme":"dark"}`)
 	write(t, filepath.Join(e.home, ".codex", "config.toml"), `model = "x"`)
-	e.install(t, "claude", "codex")
 	write(t, filepath.Join(e.testStore, "brain.db"), "earlier test rows")
 	e.bind(t, bindings.KindTest)
 	e.fake = newFake(e.testStore, filepath.Join(filepath.Dir(e.socket), "session.json"))
@@ -423,10 +488,12 @@ func newEnv(t *testing.T) *env {
 			return e.server, nil
 		},
 		Alive: func(pid int) bool { return e.fake.alive[pid] },
-		Timeouts: Timeouts{Call: 5 * time.Second, Start: 5 * time.Second, Prompt: 5 * time.Second, Step: 5 * time.Second,
+		Timeouts: Timeouts{Call: 5 * time.Second, Start: 5 * time.Second, Settle: 2 * time.Millisecond, Prompt: 5 * time.Second, Step: 5 * time.Second,
 			Map: 5 * time.Second, Exit: 50 * time.Millisecond, Poll: time.Millisecond},
 		Now:     func() time.Time { return time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC) },
 		Version: func(context.Context, string) (string, error) { return "2.1.283", nil },
+		Launch:  func(context.Context, string) string { return "" },
+		Self:    self,
 		Stdout:  io.Discard,
 	}
 	return e
@@ -602,7 +669,7 @@ func TestS78NothingCrossesCases(t *testing.T) {
 	}
 }
 
-// A missing install or test binding stops the run before any write: HOME and the test store
+// A missing test binding stops the run before any write: HOME and the test store
 // stay as they were, and the runner never reaches herdr. The error names the setup command.
 func TestSetupMissing(t *testing.T) {
 	tests := []struct {
@@ -611,8 +678,6 @@ func TestSetupMissing(t *testing.T) {
 		cases  []Case
 		want   string
 	}{
-		{"no install record", func(t *testing.T, e *env) { rm(t, filepath.Join(e.data, "install.json")) }, nil, "run `brain setup` first"},
-		{"empty install record", func(t *testing.T, e *env) { write(t, filepath.Join(e.data, "install.json"), `{"entries":{}}`) }, nil, "run `brain setup` first"},
 		{"no bindings file", func(t *testing.T, e *env) { rm(t, filepath.Join(e.data, "bindings.json")) }, nil, "brain setup --session brain-eval --test <folder>"},
 		{"main binding", func(t *testing.T, e *env) { e.bind(t, bindings.KindMain) }, nil, "not a test store"},
 		{"store folder gone", func(t *testing.T, e *env) { rm(t, e.testStore) }, nil, "is refused"},

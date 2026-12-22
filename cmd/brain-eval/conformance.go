@@ -51,7 +51,10 @@ func (r *Runner) startConformance(cases []Case, skip map[string]string, clis map
 	var out []harness.Result
 	for _, h := range hs {
 		res := harness.Result{Harness: h, CLIVersion: clis[h].Version, ProfileSHA256: clis[h].ProfileSHA256,
-			EntrySHA256: rec.Entries[h].SHA256, RunID: runID(started), Result: resultPending, At: started}
+			RunID: runID(started), Result: resultPending, At: started, Launch: launched(h)}
+		if !res.Launch { // a launch run tests no hook entry
+			res.EntrySHA256 = rec.Entries[h].SHA256
+		}
 		if err := harness.WriteConformance(r.Conformance, res); err != nil {
 			return nil, err
 		}

@@ -275,7 +275,11 @@ func (sb *skillBrain) receipt(pane, kind string) {
 	s := sb.open()
 	defer s.Close() //nolint:errcheck // test
 	err := s.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := store.InsertDelivery(context.Background(), tx, store.Delivery{Profile: kind, HerdrSession: &sess, PaneID: pane,
+		id, err := sb.e.launchID(tx, kind, pane)
+		if err != nil {
+			return err
+		}
+		_, err = store.InsertDelivery(context.Background(), tx, store.Delivery{Profile: kind, HerdrSession: &sess, PaneID: pane, LaunchID: id,
 			BriefHash: &h, Result: store.ResultEmitted, At: time.Now()})
 		return err
 	})
