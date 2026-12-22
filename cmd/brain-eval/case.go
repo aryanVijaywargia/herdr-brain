@@ -336,6 +336,9 @@ func (r *Runner) guard(ctx context.Context, h Herdr) error {
 		return err
 	}
 	for _, p := range panes {
+		if p.ID == lookup(r.Environ, "HERDR_PANE_ID") && lookup(r.Environ, "HERDR_SESSION") == session {
+			return fmt.Errorf("brain-eval runs in pane %s of its own test session %s; run it in a shell outside that session", p.ID, session)
+		}
 		if p.Agent != nil {
 			return fmt.Errorf("pane %s runs agent %s that this run did not start; no reset (close it, then run again)", p.ID, *p.Agent)
 		}
@@ -504,6 +507,7 @@ func (r *Runner) probe(ctx context.Context, h Herdr, shell herdr.Pane, dir, name
 	if err != nil {
 		return Reply{}, err
 	}
+	start := time.Now()
 	pane, err := r.startCLI(ctx, h, shell, dir, name, p.Harness, args, opened)
 	rep.Pane = pane.ID
 	if hasCode(err, "agent_not_ready") {
@@ -518,40 +522,50 @@ func (r *Runner) probe(ctx context.Context, h Herdr, shell herdr.Pane, dir, name
 	}); err != nil {
 		return Reply{}, err
 	}
-	rep.Screen, err = call(ctx, r.Timeouts.Call, func(ctx context.Context) (string, error) {
-		// An alternate-screen CLI has only its screen; a longer read scrolls it.
-		if prof.AltScreen {
-			return h.ReadAgentVisible(ctx, name)
-		}
-		return h.ReadAgent(ctx, name, readLines)
-	})
-	if err != nil && !hasCode(err, "agent_not_idle") {
+	var busy string
+	rep.Screen, busy, err = r.readScreen(ctx, h, name, prof.AltScreen)
+	if err != nil {
 		return Reply{}, err
 	}
-	d, ok, derr := r.receipt(ctx, b, pane.ID, p.Harness)
-	if derr != nil {
-		return Reply{}, derr
+	d, ok, err := r.receipt(ctx, b, pane.ID, p.Harness)
+	if err != nil {
+		return Reply{}, err
 	}
 	var want []string
 	if ok {
 		rep.Receipt = &d
-		if want, derr = r.want(ctx, b, exp, d); derr != nil {
-			return Reply{}, derr
+		if want, err = r.want(ctx, b, exp, d); err != nil {
+			return Reply{}, err
 		}
 	}
 	rep.Status, rep.Why = deliveryStatus(d, ok, launched(p.Harness), want)
-	text, found := replyAfter(rep.Screen, p.Prompt)
-	if !found {
-		text = strings.TrimSpace(rep.Screen) // what the runner saw, for your review of the UNSURE
+	if busy != "" { // the reply goes on
+		rep.Status, rep.Why, rep.Text = Incomplete, busy, strings.TrimSpace(rep.Screen)
+		return rep, nil
 	}
-	rep.Text = text
-	switch {
-	case err != nil:
-		rep.Status, rep.Why = Incomplete, err.Error()
-	case !found:
+	var found bool
+	if rep.Text, found, err = r.replyText(ctx, prof, rep.Screen, p.Prompt, dir, start); err != nil {
+		return Reply{}, err
+	}
+	if !found {
 		rep.Status, rep.Why = Incomplete, "the read does not show the ask with a reply after it"
 	}
 	return rep, nil
+}
+
+// readScreen reads the screen of the CLI name. busy says why the reply goes on, or is empty.
+func (r *Runner) readScreen(ctx context.Context, h Herdr, name string, altScreen bool) (screen, busy string, err error) {
+	screen, err = call(ctx, r.Timeouts.Call, func(ctx context.Context) (string, error) {
+		// An alternate-screen CLI has only its screen; a longer read scrolls it.
+		if altScreen {
+			return h.ReadAgentVisible(ctx, name)
+		}
+		return h.ReadAgent(ctx, name, readLines)
+	})
+	if hasCode(err, "agent_not_idle") {
+		return screen, err.Error(), nil
+	}
+	return screen, "", err
 }
 
 // hasCode reports whether err is a herdr refusal with code.
