@@ -50,6 +50,13 @@ var classTests = []classTest{
 	{"password-pair", "login --db-password 'hunter 2'", `login --password "$DB_PASSWORD" --user al`},
 	{"password-pair", "login --password '$ecret'", "docker login --password-stdin"},
 	{"password-pair", "mysql -u alice -phunter2 shop", "mysql -u alice -p shop; mkdir -pv a"},
+	{"password-pair", "sshpass -p hunter2 ssh al@host", "sshpass -e ssh -p 2222 al@host"},
+	{"password-pair", "sshpass -v -p'hunter 2' ssh al@host", `sshpass -p "$SSH_PASS" ssh -p 2222 al@host`},
+	{"password-pair", "curl -u alice:hunter2 https://example.invalid", "curl -u alice https://example.invalid:8080"},
+	{"password-pair", "curl -sSu 'alice:$ecret' https://example.invalid", `curl -u "$USER:$PASS" https://example.invalid`},
+	{"password-pair", `curl "https://example.invalid?a=1&b=2" --user "alice:hunter 2"`, `curl -u "${USER:-al}:${PASS}" https://example.invalid`},
+	{"password-pair", "curl https://example.invalid \\\n  --proxy-user alice:hunter2", "curl -s https://example.invalid; docker run -u 1000:1000 img"},
+	{"password-pair", `mysql -e "a; b" -phunter2`, "curl --url https://example.invalid -o out:1"},
 	{"url-password", "postgres://alice:p@ss@localhost/db", "postgres://alice@localhost:5432/db"},
 	{"url-password", "https://alice:hunter2@example.invalid", `{"url":"http://localhost:3000","email":"a@example.invalid"}`},
 	{"url-password", "redis://:hunter2@localhost", "postgres://alice:${DB_PASS}@localhost and postgres://alice:[secret]@localhost"},
@@ -113,6 +120,8 @@ func TestFindWholeValue(t *testing.T) {
 		{`-d "{\"password\":\"a b\"}"`, `password\":\"a b\"`},
 		{"login --password hunter2 --user al", "--password hunter2"},
 		{"mysql -u alice -p'a b' shop", "-p'a b'"},
+		{"sshpass -p hunter2 ssh al@host", "-p hunter2"},
+		{`curl -u "alice:a b" x`, `"alice:a b"`},
 		{"postgres://alice:hunter2@localhost/db", "hunter2"},
 	} {
 		if !slices.ContainsFunc(Find(tt.text), func(h Hit) bool { return tt.text[h.Start:h.End] == tt.want }) {

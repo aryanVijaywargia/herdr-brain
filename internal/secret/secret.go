@@ -34,6 +34,9 @@ const (
 	passwordName = `\b(?:[\w-]*(?:password|passwd|passphrase)|(?:\w*_)?pwd)`
 	// keyName is the name of a key in lower or mixed case, also with a prefix.
 	keyName = `[\w-]*(?:secret|token|(?:api|access|private|secret)[_-]?key|credentials?)`
+	// args is the text between a command and one of its flags: it stays in the command, also over
+	// a quoted ";" or "&" and over a "\" at the line end.
+	args = `(?:"[^"\n]*"|'[^'\n]*'|\\\n|[^\n|;&"'])*?`
 	// envWord is the secret-like word in an upper-case env name.
 	envWord = `(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?)`
 )
@@ -60,7 +63,11 @@ var classes = []class{
 	// A flag with a space before the value: --password x.
 	{"password-pair", regexp.MustCompile(`(?i)(--(?:[\w-]+-)?(?:password|passwd|passphrase|pwd)[ \t]+(` + quoted + `|[^\s"'\x60-]\S*))`), flagValue},
 	// The MySQL clients take the password in the same word as -p.
-	{"password-pair", regexp.MustCompile(`\b(?:mysql|mariadb)[a-z-]*[ \t][^\n|;&]*?(-p(` + quoted + `|[^\s"']\S*))`), literal},
+	{"password-pair", regexp.MustCompile(`\b(?:mysql|mariadb)[a-z-]*` + args + `\s(-p(` + quoted + `|[^\s"']\S*))`), literal},
+	// sshpass takes the password after -p. Its options come first, so the -p of ssh does not match.
+	{"password-pair", regexp.MustCompile(`\bsshpass[ \t]+(?:-v[ \t]+|-P[ \t]*\S+[ \t]+)*(-p[ \t]*(` + quoted + `|[^\s"']\S*))`), literal},
+	// curl -u user:password. The letters before u are the curl flags that take no value.
+	{"password-pair", regexp.MustCompile(`\bcurl` + args + `\s(?:-[fgikLnNOsSv]*[uU]|--(?:proxy-)?user)[ \t=]*("[^":\n]*:[^"\n]+"|'[^':\n]*:[^'\n]+'|[^\s"':]*:\S+)`), userPassword},
 	{"url-password", regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@?#"'<>]*:([^\s/?#"']+)@`), literal},
 	// An .env pair whose upper-case name has a secret-like word, at the line start or inside a
 	// line, for example in a quoted command (#392).
@@ -86,6 +93,18 @@ var proseWords = []string{"a", "an", "and", "are", "as", "at", "by", "can", "doe
 // flagValue reports whether v, the word after a password flag, is a value.
 func flagValue(v string) bool {
 	return literal(v) && !slices.Contains(proseWords, strings.ToLower(strings.TrimRight(v, ".,;:!?)")))
+}
+
+var braceVar = regexp.MustCompile(`\$\{[^}]*\}`)
+
+// userPassword reports whether v, a user:password value, has a real password.
+func userPassword(v string) bool {
+	if strings.HasPrefix(v, "'") {
+		return true
+	}
+	// ${USER:-x} has a ":" of its own.
+	_, password, ok := strings.Cut(braceVar.ReplaceAllString(strings.Trim(v, `"`), "$$V"), ":")
+	return ok && literal(password)
 }
 
 var keyChars = regexp.MustCompile(`^[A-Za-z0-9_.~+/=%:-]{8,}$`)
