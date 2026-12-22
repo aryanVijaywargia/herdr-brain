@@ -284,6 +284,55 @@ func TestDoctorMissingBinary(t *testing.T) {
 	}
 }
 
+// After a reinstall in a new plugin folder, doctor repairs the entries of the old folder also when
+// Claude wrote its settings file again with another layout. An entry that you edited stays, and
+// doctor says that its binary is missing.
+func TestDoctorMissingBinaryReformatted(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		t.Run(map[bool]string{false: "layout only", true: "edited"}[edited], func(t *testing.T) {
+			f := newDoctorFixture(t)
+			gone := filepath.Join(filepath.Dir(f.store), "gone", "brain")
+			p, err := adapter.LoadFS(testProfiles, "claude")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.installer(gone).Uninstall(p); err != nil {
+				t.Fatal(err)
+			}
+			f.installAll(t, "claude", gone)
+			file := filepath.Join(f.home, ".claude", "settings.json")
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var b bytes.Buffer
+			if err := json.Indent(&b, data, "", "  "); err != nil {
+				t.Fatal(err)
+			}
+			text := b.String()
+			if edited {
+				text = strings.ReplaceAll(text, `"timeout": 5`, `"timeout": 7`)
+			}
+			if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if edited {
+				f.failed(t, "", "claude: the Brain SessionStart entry in "+file+" runs "+gone+" (a missing binary), and you edited it")
+				if got := files(t, f.home)[file]; got != text {
+					t.Errorf("doctor changed the edited file:\n%s", got)
+				}
+				return
+			}
+			if out, err := f.doctorArgs(t, f.sock, "", []string{"--fix"}); err != nil {
+				t.Errorf("Doctor(--fix) = %v\n%s", err, out)
+			}
+			if got := files(t, f.home)[file]; strings.Contains(got, gone) || !strings.Contains(got, "--event start") {
+				t.Errorf("settings.json after the fix:\n%s\nwant no %s", got, gone)
+			}
+		})
+	}
+}
+
 // AC: the Brain hook is in the hook file of another home (the home changed after the
 // install). Doctor offers the guarded reinstall into the file that the CLI reads.
 func TestDoctorOtherTarget(t *testing.T) {

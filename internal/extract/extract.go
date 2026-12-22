@@ -361,6 +361,18 @@ func SignInHint(cli store.ExtractorCLI) string {
 	return "sign in again: run claude, then /login, or set ANTHROPIC_API_KEY in the herdr server env"
 }
 
+// FailedCLI returns the extractor CLI whose call failed with the stored reason. A reason starts
+// with the name of its CLI in most forms; for another form it is chosen, the CLI of the settings.
+// The two differ after you choose another CLI, until the next call.
+func FailedCLI(reason string, chosen store.ExtractorCLI) store.ExtractorCLI {
+	for _, cli := range []store.ExtractorCLI{store.ExtractorClaude, store.ExtractorCodex} {
+		if rest, ok := strings.CutPrefix(reason, string(cli)); ok && (rest == "" || rest[0] == ':' || rest[0] == ' ') {
+			return cli
+		}
+	}
+	return chosen
+}
+
 // allowed reports whether batch j may call the extractor: extraction is on for its workspace
 // key, a CLI is chosen, and learning is on for its session, key and pane.
 func (p Pass) allowed(ctx context.Context, tx *sql.Tx, j job) (bool, error) {

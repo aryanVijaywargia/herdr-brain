@@ -80,6 +80,9 @@ func TestFailureReason(t *testing.T) {
 		{"model ran", store.ExtractorCodex, `{"type":"item.completed","item":{"type":"reasoning"}}` + "\n" +
 			`{"type":"turn.failed","error":{"message":"stream error: 401 Unauthorized"}}`, "",
 			"sh: exit status 1: stream error: 401 Unauthorized", false},
+		{"warning item, then 401", store.ExtractorCodex, `{"type":"item.completed","item":{"type":"error","message":"a config warning"}}` +
+			"\n" + `{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized"}}`, "",
+			"codex: unexpected status 401 Unauthorized: sign-in failed", true},
 		{"limit", store.ExtractorClaude, claudeWeekly, "", "claude is at a usage or rate limit", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

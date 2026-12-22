@@ -131,6 +131,9 @@ type event struct {
 		InputTokens  int `json:"input_tokens"`
 		OutputTokens int `json:"output_tokens"`
 	} `json:"usage"`
+	Item struct {
+		Type string `json:"type"`
+	} `json:"item"`
 }
 
 // events returns the JSON lines of out; a line that is not JSON is skipped.
@@ -145,10 +148,10 @@ func events(out []byte) []event {
 	return evs
 }
 
-// ran reports whether ev shows that the model ran: a codex item, a completed turn or a used
-// token.
+// ran reports whether ev shows that the model ran: a codex item that is no warning
+// (codexWarning), a completed turn or a used token.
 func (ev event) ran() bool {
-	return strings.HasPrefix(ev.Type, "item.") || ev.Type == "turn.completed" || ev.Usage.InputTokens+ev.Usage.OutputTokens > 0
+	return strings.HasPrefix(ev.Type, "item.") && ev.Item.Type != codexWarning || ev.Type == "turn.completed" || ev.Usage.InputTokens+ev.Usage.OutputTokens > 0
 }
 
 // message is the error text of ev: the message of a codex error or failed turn event, or the
@@ -407,7 +410,11 @@ func enabledServers(out []byte) ([]string, error) {
 
 // codexItems are the item types of a codex exec reply with no tool use. Any other item is a tool
 // item: Brain rejects the reply (E13-S1).
-var codexItems = []string{"agent_message", "reasoning"}
+var codexItems = []string{"agent_message", "reasoning", codexWarning}
+
+// codexWarning is the item type of a codex warning, such as one about a config key. The turn goes
+// on after it: a turn that fails has its own turn.failed or error event.
+const codexWarning = "error"
 
 // codexResult reads the -o file of codex exec, after it checks the --json events out. A failed turn or no file is a failure; a tool item is an invalid
 // response (E13-S1).

@@ -953,21 +953,22 @@ func (s *statusCall) extraction(ctx context.Context, tx *sql.Tx) error {
 		s.w.printf("    batch %d, session %d, workspace %s: %s, %s, %s ago\n", b.ID, b.SessionID, b.WorkspaceKey,
 			b.Status, b.Reason, age(s.Now().Sub(b.At)))
 	}
-	if slices.ContainsFunc(bs, func(b store.Batch) bool { return b.Refusal == store.RefusalSignIn }) {
-		if err := s.signInHint(ctx, tx); err != nil {
+	if i := slices.IndexFunc(bs, func(b store.Batch) bool { return b.Refusal == store.RefusalSignIn }); i >= 0 {
+		if err := s.signInHint(ctx, tx, bs[i].Reason); err != nil {
 			return err
 		}
 	}
 	return s.failedChanges(ctx, tx)
 }
 
-// signInHint prints what to do when the chosen extractor CLI could not sign in (#428).
-func (s *statusCall) signInHint(ctx context.Context, tx *sql.Tx) error {
+// signInHint prints what to do after a call with the stored reason, whose extractor CLI could not
+// sign in (#428).
+func (s *statusCall) signInHint(ctx context.Context, tx *sql.Tx, reason string) error {
 	x, err := store.Extractor(ctx, tx)
 	if err != nil {
 		return err
 	}
-	s.w.printf("    fix: %s; Brain tries again later\n", extract.SignInHint(x.CLI))
+	s.w.printf("    fix: %s; Brain tries again later\n", failFix(x.CLI, reason, store.RefusalSignIn))
 	return nil
 }
 
@@ -1070,8 +1071,8 @@ func (s *statusCall) failedChanges(ctx context.Context, tx *sql.Tx) error {
 		s.w.printf("    request %d of %s, workspace %s: %s, %s, %s ago; %s\n", r.ID, changeSource(r),
 			cmp.Or(r.WorkspaceKey, "global"), r.Status, r.Reason, age(s.Now().Sub(r.At)), changeNext(r))
 	}
-	if slices.ContainsFunc(rs, func(r store.ChangeRequest) bool { return r.Refusal == store.RefusalSignIn }) {
-		return s.signInHint(ctx, tx)
+	if i := slices.IndexFunc(rs, func(r store.ChangeRequest) bool { return r.Refusal == store.RefusalSignIn }); i >= 0 {
+		return s.signInHint(ctx, tx, rs[i].Reason)
 	}
 	return nil
 }

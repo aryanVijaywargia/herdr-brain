@@ -251,6 +251,29 @@ func TestHandEditedEntryStays(t *testing.T) {
 	}
 }
 
+// A CLI that writes its hook file again with another layout does not edit the Brain entry: install
+// finds it, and uninstall removes it.
+func TestReformattedEntryIsUnchanged(t *testing.T) {
+	for _, kind := range []string{"claude", "codex", "agy"} {
+		t.Run(kind, func(t *testing.T) {
+			in := newInstaller(t)
+			p := profile(t, kind)
+			path := put(t, in, p, []byte("{}"))
+			expect(t, "Install", Added)(in.Install(p))
+			var b bytes.Buffer
+			if err := json.Indent(&b, read(t, path), "", "  "); err != nil {
+				t.Fatal(err)
+			}
+			put(t, in, p, b.Bytes())
+			expect(t, "Install", Present)(in.Install(p))
+			expect(t, "Uninstall", Removed)(in.Uninstall(p))
+			if got := string(read(t, path)); strings.Contains(got, "hook --profile") {
+				t.Errorf("after uninstall:\n%s\nwant no Brain entry", got)
+			}
+		})
+	}
+}
+
 // Two installs at the same time, from two panes: the record lock keeps both record updates.
 func TestOverlappingInstalls(t *testing.T) {
 	in := newInstaller(t)

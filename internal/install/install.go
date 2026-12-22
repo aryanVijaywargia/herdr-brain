@@ -6,6 +6,7 @@
 package install
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -427,10 +428,10 @@ func insert(b []byte, event string, p *adapter.Profile, e, prev Entry) (out []by
 	for _, g := range arr.items {
 		text := b[g.val.start:g.val.end]
 		switch {
-		case string(text) == e.Text:
+		case EntryHash(text) == e.SHA256:
 			// With no record of the entry, uninstall may remove only the group.
 			return nil, cmp.Or(prev.Wrap, wrapGroup), Present, nil
-		case hash(text) == prev.SHA256 || isBrain(text, p):
+		case EntryHash(text) == prev.SHA256 || isBrain(text, p):
 			return nil, "", Edited, nil
 		}
 	}
@@ -457,7 +458,7 @@ func remove(b []byte, event string, p *adapter.Profile, e Entry) ([]byte, Status
 	idx, st := -1, NotFound
 	for i, g := range arr.items {
 		text := b[g.val.start:g.val.end]
-		if hash(text) == e.SHA256 {
+		if EntryHash(text) == e.SHA256 {
 			idx = i
 			break
 		}
@@ -482,7 +483,10 @@ func remove(b []byte, event string, p *adapter.Profile, e Entry) ([]byte, Status
 // that runs `brain hook` for p. It matches the fixed arguments, not the whole command, so an entry whose command you edited
 // still counts as the Brain entry: install adds no second one, and uninstall keeps it and its
 // record.
-func isBrain(text []byte, p *adapter.Profile) bool {
+func isBrain(text []byte, p *adapter.Profile) bool { return brainCommand(text, p) != "" }
+
+// brainCommand returns the command of the handler that isBrain finds, or "".
+func brainCommand(text []byte, p *adapter.Profile) string {
 	type handler struct {
 		Command string `json:"command"`
 	}
@@ -492,14 +496,43 @@ func isBrain(text []byte, p *adapter.Profile) bool {
 	}
 	// An entry of another shape is not a Brain entry, so a decode error means "no".
 	if json.Unmarshal(text, &g) != nil {
-		return false
+		return ""
 	}
 	for _, h := range append(g.Hooks, g.handler) {
 		if strings.Contains(h.Command, " hook --profile "+p.Kind+" ") {
-			return true
+			return h.Command
 		}
 	}
-	return false
+	return ""
+}
+
+// EditedCommand returns the command of the Brain entry that you edited for hook h of profile p,
+// or "" when the recorded entry is unchanged or its hook file holds no Brain entry for h.
+func (in *Installer) EditedCommand(p *adapter.Profile, h adapter.Hook) (string, error) {
+	rec, err := Read(in.Record)
+	if err != nil {
+		return "", err
+	}
+	e, ok := rec.Entry(p.Kind, h)
+	if !ok {
+		return "", nil
+	}
+	old, _, st, err := removal(h.CLIEvent, p, e)
+	if err != nil || st != Edited {
+		return "", err
+	}
+	// removal found the event array, so each member is there.
+	root, err := parse(old.data)
+	if err != nil {
+		return "", err
+	}
+	hooks := root.items[root.member(p.HookKey())].val
+	for _, g := range hooks.items[hooks.member(h.CLIEvent)].val.items {
+		if c := brainCommand(old.data[g.val.start:g.val.end], p); c != "" {
+			return c, nil
+		}
+	}
+	return "", nil
 }
 
 func spliceAppend(b []byte, container node, text string) []byte {
@@ -521,6 +554,17 @@ func jsonString(s string) string {
 		panic(err) // a Go string always encodes
 	}
 	return string(b)
+}
+
+// EntryHash returns the hash of the hook entry text as install records it (Entry.SHA256). It skips
+// the whitespace between the JSON tokens: a CLI or an editor that writes its hook file again with
+// another layout did not edit the entry.
+func EntryHash(text []byte) string {
+	var b bytes.Buffer
+	if json.Compact(&b, text) != nil {
+		return hash(text)
+	}
+	return hash(b.Bytes())
 }
 
 func hash(b []byte) string {

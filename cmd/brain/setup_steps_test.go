@@ -321,6 +321,30 @@ func TestSetupKeepsEditedEntry(t *testing.T) {
 	}
 }
 
+// An unchanged entry of another brain binary, as after a reinstall in a new plugin folder, is not
+// one that you edited: the plan names the repair.
+func TestSetupEntryOfOldBinary(t *testing.T) {
+	home := setupHome(t, "0.9.1")
+	fakeAgy(t, home)
+	p, err := adapter.Load("agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := testInstaller(t)
+	old.Binary = "/gone/brain"
+	if _, err := old.Install(p); err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ := runSetup(t, "\nn\nn\n")
+	if !strings.Contains(out, "that runs another Brain binary. To point it to this one: brain doctor --fix") ||
+		strings.Contains(out, "that you edited") {
+		t.Errorf("setup output:\n%s\nwant the repair and no edited entry", out)
+	}
+}
+
 // Herdr older than 0.9.1. Setup refuses with the version and the fix, writes nothing,
 // and the hook prints nothing.
 func TestSetupS81(t *testing.T) {

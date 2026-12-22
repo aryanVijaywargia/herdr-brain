@@ -735,7 +735,11 @@ func planHooks(d setupDeps, bin string, p *plan, stdout io.Writer) (*install.Ins
 		case install.Present:
 			p.say("  The Brain hook for %s is in %s. Already done.\n", kind, e.Target)
 		case install.Edited:
-			p.say("  %s holds a Brain hook entry for %s that you edited. Brain keeps it.\n", e.Target, kind)
+			why, err := keptEntry(inst, pr, pr.Hooks()[0])
+			if err != nil {
+				return nil, nil, err
+			}
+			p.say("  %s holds a Brain hook entry for %s that %s\n", e.Target, kind, why)
 			continue
 		default:
 			p.say("  %s: add this entry to the %s array of %s:\n    %s\n", kind, pr.Events.Start, e.Target, e.Text)
@@ -789,6 +793,20 @@ const (
 	setupRecordsHead  = "  Hook records of %s: Brain stores its prompts, commands and replies.\n  Add these entries to %s:\n"
 )
 
+// keptEntry says why setup keeps the Brain entry of hook h of p that is not the one it would add:
+// you edited it, or it is the unchanged entry of another brain binary, as after a reinstall in a
+// new plugin folder.
+func keptEntry(inst *install.Installer, p *adapter.Profile, h adapter.Hook) (string, error) {
+	st, err := inst.WouldUninstallHook(p, h)
+	if err != nil {
+		return "", err
+	}
+	if st == install.Removed {
+		return "runs another Brain binary. To point it to this one: brain doctor --fix", nil
+	}
+	return "you edited. Brain keeps it.", nil
+}
+
 // planRecords plans the hook record entries of p (E11-S5), which setup adds after its
 // start entry, under the line head. It plans them only when the profile turns them on, after
 // the E11-S1 test. A CLI version that no test passed does not stop them. It returns the hooks
@@ -809,7 +827,11 @@ func planRecords(inst *install.Installer, p *adapter.Profile, pl *plan, head str
 		switch st {
 		case install.Present:
 		case install.Edited:
-			pl.say("  %s holds a Brain %s entry for %s that you edited. Brain keeps it.\n", e.Target, h.CLIEvent, p.Kind)
+			why, err := keptEntry(inst, p, h)
+			if err != nil {
+				return nil, err
+			}
+			pl.say("  %s holds a Brain %s entry for %s that %s\n", e.Target, h.CLIEvent, p.Kind, why)
 		default:
 			add, target = append(add, h), e.Target
 			texts = append(texts, fmt.Sprintf("    %s: %s\n", h.CLIEvent, e.Text))

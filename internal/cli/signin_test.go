@@ -175,3 +175,28 @@ func TestChangeRequestSignInHint(t *testing.T) {
 	f.failed(t, "", "extraction: the last extractor call for change request 1 failed ("+reason+"), so its draft waits; fix: "+
 		hint+"; Brain tries again later")
 }
+
+// After a change of the extractor CLI, status and doctor name the CLI that failed, and give no
+// sign-in hint for the new one.
+func TestSignInHintAfterCLIChange(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.setClaude(t)
+	bin := filepath.Join(filepath.Dir(f.store), "bin", "claude")
+	writeCLI(t, bin, fakeCLI("2.1.283 (Claude Code)", filepath.Join(t.TempDir(), "env"),
+		signedOut(`{"type":"result","is_error":true,"result":"Not logged in"}`, "")))
+	f.signalSession(t, "ws_a14", "a1")
+	f.pass(t, testNow.Add(150*time.Minute))
+	f.storeWrite(t, func(ctx context.Context, tx *sql.Tx) error {
+		return store.SetExtractorCLI(ctx, tx, store.ExtractorCodex, "", testNow)
+	})
+	fix := "fix: none for claude, as the extractor CLI is codex now; Brain tries again later"
+	status := f.mustStatus(t)
+	for _, want := range []string{"the last claude call failed: claude: Not logged in", "    " + fix + "\n"} {
+		if !strings.Contains(status, want) {
+			t.Errorf("brain status:\n%s\nwant %q", status, want)
+		}
+	}
+	if out := f.failed(t, "", fix); strings.Contains(status+out, "codex login") {
+		t.Errorf("status or doctor says to sign in to codex:\n%s\n%s", status, out)
+	}
+}

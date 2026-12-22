@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -575,6 +576,15 @@ func TestCodexResult(t *testing.T) {
 	}
 	if _, err := codexResult([]byte(`{"type":"item.started","item":{"type":"command_execution"}}`), last); !errors.Is(err, ErrInvalid) {
 		t.Errorf("tool item: %v, want ErrInvalid", err)
+	}
+	// codex 0.179.0 writes a config warning as an item of type error, before the answer.
+	if err := os.WriteFile(last, []byte(`{"claims":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	warned := `{"type":"item.completed","item":{"type":"error","message":"a config warning"}}` + "\n" +
+		`{"type":"item.completed","item":{"type":"agent_message"}}` + "\n" + `{"type":"turn.completed"}`
+	if res, err := codexResult([]byte(warned), last); err != nil || string(res) != `{"claims":[]}` {
+		t.Errorf("warning item: %s, %v, want the result", res, err)
 	}
 	servers, err := enabledServers([]byte(`[{"name":"a"},{"name":"b","enabled":false},{"name":"c","enabled":true}]`))
 	if err != nil || !slices.Equal(servers, []string{"a", "c"}) {

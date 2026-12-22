@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -275,6 +276,11 @@ func (d *doctorCall) hooks(ctx context.Context, ps []*adapter.Profile) error {
 				d.fail("%s: no Brain hook in %s, so %s sessions get no Brain items; fix: brain setup",
 					p.Kind, want.Target, p.Kind)
 			}
+			if launched {
+				if err := d.editedEntries(inst, p); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if err := d.entry(inst, p); err != nil {
@@ -412,6 +418,31 @@ func (d *doctorCall) entry(inst *install.Installer, p *adapter.Profile) error {
 	return d.replace(inst, p, hooks, old.Target)
 }
 
+// editedEntries fails the check for each global Brain entry of p that you edited and that runs a
+// missing binary: each session of the CLI then shows a hook error, and Brain keeps your entry.
+func (d *doctorCall) editedEntries(inst *install.Installer, p *adapter.Profile) error {
+	rec, err := install.Read(inst.Record)
+	if err != nil {
+		return err
+	}
+	for _, h := range rec.Hooks(p) {
+		command, err := inst.EditedCommand(p, h)
+		if err != nil {
+			return err
+		}
+		bin := entryBinary(command, p.Kind)
+		if !filepath.IsAbs(bin) {
+			continue // no edited entry, or a command that Brain cannot read
+		}
+		if _, err := os.Stat(bin); errors.Is(err, fs.ErrNotExist) {
+			e, _ := rec.Entry(p.Kind, h)
+			d.fail("%s: the Brain %s entry in %s runs %s (a missing binary), and you edited it, so Brain keeps it; "+
+				"fix: remove it by hand, or edit it to run %s", p.Kind, h.CLIEvent, e.Target, bin, inst.Binary)
+		}
+	}
+	return nil
+}
+
 // replace takes out the recorded entry of each of hooks in target and adds the new one, one
 // entry at a time. An entry that you edited stays, and the other entries still get replaced.
 func (d *doctorCall) replace(inst *install.Installer, p *adapter.Profile, hooks []adapter.Hook, target string) error {
@@ -443,7 +474,7 @@ func (d *doctorCall) replace(inst *install.Installer, p *adapter.Profile, hooks 
 // entryBinary is the binary of a hook command that install built for kind: its first shell
 // word, unquoted.
 func entryBinary(command, kind string) string {
-	bin := strings.TrimSuffix(command, " hook --profile "+kind+" --event start")
+	bin, _, _ := strings.Cut(command, " hook --profile "+kind+" ")
 	if s, ok := strings.CutPrefix(bin, "'"); ok {
 		bin = strings.ReplaceAll(strings.TrimSuffix(s, "'"), `'\''`, "'")
 	}
@@ -625,22 +656,26 @@ func (d *doctorCall) extraction(ctx context.Context) error {
 	for _, w := range ws {
 		if w.Failed != "" {
 			d.fail("extraction: the last extractor call for workspace %s failed (%s), so its signals wait; fix: %s; "+
-				"Brain tries again later", w.WorkspaceKey, w.Failed, failFix(cli, w.Refusal))
+				"Brain tries again later", w.WorkspaceKey, w.Failed, failFix(cli, w.Failed, w.Refusal))
 		}
 	}
 	// A failed change request that waits for its retry fails the check too (#428).
 	for _, r := range rs {
 		if r.Status == store.ChangeFailed && !extract.ChangeSpent(r) {
 			d.fail("extraction: the last extractor call for change request %d failed (%s), so its draft waits; fix: %s; "+
-				"Brain tries again later", r.ID, r.Reason, failFix(cli, r.Refusal))
+				"Brain tries again later", r.ID, r.Reason, failFix(cli, r.Reason, r.Refusal))
 		}
 	}
 	return nil
 }
 
-// failFix is the fix of a failed extractor call of cli whose refusal is refusal: the sign-in hint
-// when the CLI could not sign in (#428).
-func failFix(cli store.ExtractorCLI, refusal store.Refusal) string {
+// failFix is the fix of a failed extractor call with the stored reason and refusal, when cli is the
+// chosen CLI: the sign-in hint when that CLI could not sign in (#428). After a call of another CLI,
+// it is no sign-in: the next call runs the chosen one.
+func failFix(cli store.ExtractorCLI, reason string, refusal store.Refusal) string {
+	if failed := extract.FailedCLI(reason, cli); failed != cli && cli != "" {
+		return fmt.Sprintf("none for %s, as the extractor CLI is %s now", failed, cli)
+	}
 	if refusal == store.RefusalSignIn {
 		return extract.SignInHint(cli)
 	}
