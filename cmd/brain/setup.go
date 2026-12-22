@@ -735,11 +735,9 @@ func planHooks(d setupDeps, bin string, p *plan, stdout io.Writer) (*install.Ins
 		case install.Present:
 			p.say("  The Brain hook for %s is in %s. Already done.\n", kind, e.Target)
 		case install.Edited:
-			why, err := keptEntry(inst, pr, pr.Hooks()[0])
-			if err != nil {
+			if err := sayKept(p, inst, pr, pr.Hooks()[0], e.Target+" holds a Brain hook entry for "+kind); err != nil {
 				return nil, nil, err
 			}
-			p.say("  %s holds a Brain hook entry for %s that %s\n", e.Target, kind, why)
 			continue
 		default:
 			p.say("  %s: add this entry to the %s array of %s:\n    %s\n", kind, pr.Events.Start, e.Target, e.Text)
@@ -793,18 +791,20 @@ const (
 	setupRecordsHead  = "  Hook records of %s: Brain stores its prompts, commands and replies.\n  Add these entries to %s:\n"
 )
 
-// keptEntry says why setup keeps the Brain entry of hook h of p that is not the one it would add:
-// you edited it, or it is the unchanged entry of another brain binary, as after a reinstall in a
-// new plugin folder.
-func keptEntry(inst *install.Installer, p *adapter.Profile, h adapter.Hook) (string, error) {
+// sayKept shows in pl that setup keeps the Brain entry of hook h of p, which what names, and why
+// it is not the one that setup would add: you edited it, or it is the unchanged entry of another
+// brain binary, as after a reinstall in a new plugin folder.
+func sayKept(pl *plan, inst *install.Installer, p *adapter.Profile, h adapter.Hook, what string) error {
 	st, err := inst.WouldUninstallHook(p, h)
 	if err != nil {
-		return "", err
+		return err
 	}
+	why := "you edited. Brain keeps it."
 	if st == install.Removed {
-		return "runs another Brain binary. To point it to this one: brain doctor --fix", nil
+		why = "runs another Brain binary. To point it to this one: brain doctor --fix"
 	}
-	return "you edited. Brain keeps it.", nil
+	pl.say("  %s that %s\n", what, why)
+	return nil
 }
 
 // planRecords plans the hook record entries of p (E11-S5), which setup adds after its
@@ -827,11 +827,9 @@ func planRecords(inst *install.Installer, p *adapter.Profile, pl *plan, head str
 		switch st {
 		case install.Present:
 		case install.Edited:
-			why, err := keptEntry(inst, p, h)
-			if err != nil {
+			if err := sayKept(pl, inst, p, h, e.Target+" holds a Brain "+h.CLIEvent+" entry for "+p.Kind); err != nil {
 				return nil, err
 			}
-			pl.say("  %s holds a Brain %s entry for %s that %s\n", e.Target, h.CLIEvent, p.Kind, why)
 		default:
 			add, target = append(add, h), e.Target
 			texts = append(texts, fmt.Sprintf("    %s: %s\n", h.CLIEvent, e.Text))

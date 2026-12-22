@@ -267,19 +267,8 @@ func (d *doctorCall) hooks(ctx context.Context, ps []*adapter.Profile) error {
 		st := sts[i]
 		launched := slices.Contains(brainlaunch.Kinds(), p.Kind)
 		if !st.Configured {
-			want, _, err := inst.WouldInstall(p)
-			if err != nil {
+			if err := d.unconfigured(inst, p, st.Detected, launched); err != nil {
 				return err
-			}
-			// A CLI with launch data needs no global hook: brain <kind> gives Brain to a session.
-			if _, err := exec.LookPath(p.Kind); !launched && (err == nil || st.Detected) {
-				d.fail("%s: no Brain hook in %s, so %s sessions get no Brain items; fix: brain setup",
-					p.Kind, want.Target, p.Kind)
-			}
-			if launched {
-				if err := d.editedEntries(inst, p); err != nil {
-					return err
-				}
 			}
 			continue
 		}
@@ -313,6 +302,24 @@ func (d *doctorCall) hooks(ctx context.Context, ps []*adapter.Profile) error {
 		if err := d.receipts(ctx, p); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// unconfigured checks profile p when its hook file does not hold the recorded start entry. A CLI
+// with launch data (launched) needs no global hook: brain <kind> gives Brain to a session. So only
+// an edited entry of a missing binary fails there.
+func (d *doctorCall) unconfigured(inst *install.Installer, p *adapter.Profile, detected, launched bool) error {
+	if launched {
+		return d.editedEntries(inst, p)
+	}
+	want, _, err := inst.WouldInstall(p)
+	if err != nil {
+		return err
+	}
+	if _, err := exec.LookPath(p.Kind); err == nil || detected {
+		d.fail("%s: no Brain hook in %s, so %s sessions get no Brain items; fix: brain setup",
+			p.Kind, want.Target, p.Kind)
 	}
 	return nil
 }
