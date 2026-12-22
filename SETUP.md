@@ -199,6 +199,7 @@ The next session in that workspace that starts with `brain claude` or `brain cod
 | `codex: the Codex hook hash rule of Brain does not match` | This Brain build computes another trust hash than the one Codex trusted | `brain update` |
 | `<cli>: the Brain hook in <file> runs <command>` | The hook points to an old binary | Run `brain doctor` again and answer y, or `brain setup` |
 | `holds the Brain <event> entry that you edited` | The user edited a Brain hook entry | Brain keeps it. The user edits it by hand. |
+| `the Brain <event> entry in <file> runs <path> (a missing binary), and you edited it` | An edited hook entry points to a plugin folder that a reinstall removed | Remove the entry by hand, or edit it to run the path that doctor prints |
 | `codex: Codex hook not trusted` | Codex skips the hook | Step 4: start codex, type `/hooks`, and press t on the Brain hook |
 | `codex: Codex hook not trusted: the Brain hook is disabled in Codex` | The user turned the hook off | Enable it in `/hooks` in Codex |
 | `codex: Codex reads <dir>/hooks.json, which holds no Brain hook entry` | `CODEX_HOME` points Codex to another folder. `brain setup` writes only `~/.codex/hooks.json` and does not read `CODEX_HOME`, so a new setup run does not fix this. | Run Codex with `CODEX_HOME` unset, or set to `~/.codex`, so that it reads `~/.codex/hooks.json` |

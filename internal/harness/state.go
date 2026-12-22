@@ -6,8 +6,6 @@ package harness
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -199,7 +197,6 @@ func configured(e install.Entry, key, event string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// RawMessage keeps the exact bytes of each entry, as install hashed them.
 	// The other root members, and the other members of the hooks object such as the agy
 	// "enabled" flag, may be of any shape.
 	var root, hooks map[string]json.RawMessage
@@ -209,8 +206,7 @@ func configured(e install.Entry, key, event string) (bool, error) {
 		return false, nil //nolint:nilerr // a file of another shape holds no start hook that the CLI runs
 	}
 	for _, g := range entries {
-		sum := sha256.Sum256(g)
-		if hex.EncodeToString(sum[:]) == e.SHA256 {
+		if install.EntryHash(g) == e.SHA256 {
 			return true, nil
 		}
 	}

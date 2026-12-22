@@ -275,7 +275,7 @@ func (p Pass) why(ctx context.Context, tx *sql.Tx, j job, d Day) (why string, fa
 		if err != nil || p.retries(b, worked, j.newest) {
 			return d.Full(), failed, err
 		}
-		last := fmt.Sprintf("the last %s call %s: %s", s.CLI, b.Status, b.Reason)
+		last := fmt.Sprintf("the last %s call %s: %s", FailedCLI(b.Reason, s.CLI), b.Status, b.Reason)
 		if spent(b) && b.Refusal == store.RefusalNone {
 			return last + "; " + noTry, failed, nil
 		}

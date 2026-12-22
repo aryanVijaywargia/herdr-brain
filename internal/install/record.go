@@ -73,8 +73,8 @@ func (r Record) Hooks(p *adapter.Profile) []adapter.Hook {
 type Entry struct {
 	Target  string `json:"target"`       // the hook file
 	Command string `json:"command"`      // the frozen hook command
-	Text    string `json:"entry"`        // the exact bytes of the matcher group
-	SHA256  string `json:"entry_sha256"` // hex SHA-256 of Text
+	Text    string `json:"entry"`        // the matcher group as install wrote it
+	SHA256  string `json:"entry_sha256"` // EntryHash of Text
 	Wrap    string `json:"wrap"`         // what install created around the entry
 }
 

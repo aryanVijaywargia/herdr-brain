@@ -107,8 +107,7 @@ func CodexTrust(dir string, e install.Entry, event string) (Trust, error) {
 	}
 	groups := doc.Hooks[event]
 	gi := slices.IndexFunc(groups, func(g json.RawMessage) bool {
-		sum := sha256.Sum256(g)
-		return hex.EncodeToString(sum[:]) == e.SHA256
+		return install.EntryHash(g) == e.SHA256
 	})
 	if gi < 0 {
 		// Codex trusts an edited entry by its own hash, so its state is the one to report.
