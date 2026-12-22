@@ -115,7 +115,7 @@ func opaque(v string) bool {
 	v = strings.TrimRight(v, ")]}.")
 	return keyChars.MatchString(v) && strings.ContainsAny(v, "0123456789") &&
 		strings.ContainsFunc(v, func(r rune) bool { return r|0x20 >= 'a' && r|0x20 <= 'z' }) &&
-		!(strings.Contains(v, "/") && strings.Contains(v, "."))
+		(!strings.Contains(v, "/") || !strings.Contains(v, "."))
 }
 
 // Hit is one match of a supported pattern: text[Start:End] is the secret.
